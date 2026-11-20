@@ -23,6 +23,9 @@
   `745a225c25b48731a94da2c0196db8ab8b3688784ecc2f1534faff2c865ba54e`），
   上传后 `docker load`、tag 为 `bom-stock:latest`、`docker compose up -d`。
   旧镜像保留为 `bom-stock:rollback-20261120-1138`。
+- 2026-11-20 12:00 UI 更新：封装预设改为芯片网格、桌面端点输入框不再误弹；镜像 tar sha256
+  `08d62b49d460c6176e769da4cc7f76a5cfee66b3752803121b72331661c8ac61`，旧镜像
+  `bom-stock:rollback-ui-20261120-1200`。
 - 以后更新（二选一）：
   ```bash
   cd /srv/stacks/bomstock
@@ -32,12 +35,13 @@
   curl -fsS http://127.0.0.1:9402/api/health
   ```
   或本地构建后 `docker save | gzip` 上传，在 debian `docker load` 再 tag/up。
-- 回滚（2026-11-20 版本）：
+- 回滚（2026-11-20 12:00 之前）：
   ```bash
   cd /srv/stacks/bomstock
-  sudo docker tag bom-stock:rollback-20261120-1138 bom-stock:latest
+  sudo docker tag bom-stock:rollback-ui-20261120-1200 bom-stock:latest
   sudo docker compose up -d
   ```
+  再往前回滚用 `bom-stock:rollback-20261120-1138`。
   compose 备份 `docker-compose.yml.pre-oidc-20261120`；数据库备份
   `data/bom_stock.db.pre-oidc-20261120-113842`。
 
@@ -61,8 +65,10 @@
 
 ## 已知坑
 
-- 触屏封装下拉不要用 `<datalist>`：iOS Safari 不弹，部分 Android WebView 也不弹。现在用自绘列表
-  （`.combo`），并且选项点击要 `preventDefault()`，否则 label 会把点击转发给输入框把列表重新打开。
+- 触屏封装下拉不要用 `<datalist>`：iOS Safari 不弹，部分 Android WebView 也不弹。现在用自绘
+  芯片网格（`.combo`），并且选项点击要 `preventDefault()`，否则 label 会把点击转发给输入框把列表重新打开。
+- 桌面端只有点右侧箭头/键盘 ↓ 才展开；触屏（`pointer: coarse`）点输入框也会展开。改完静态文件
+  后浏览器可能需要硬刷新，页面没有资源版本号。
 - 浏览器访问 Hub 使用内部 CA 证书，客户端需要安装 Hub 根证书（Hub 管理后台可下载
   `.pem/.cer/.mobileconfig`），否则会看到证书警告；服务端信任由 `OIDC_CA_BUNDLE` 解决。
 - Hub 的 `OIDC_ISSUER` 固定为对外地址；若以后改域名/端口，需同步改元件仓 `OIDC_ISSUER` 与回调。
