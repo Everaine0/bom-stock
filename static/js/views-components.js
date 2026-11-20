@@ -156,17 +156,23 @@ window.Views.components = {
 
   openForm(comp) {
     const isNew = !comp;
-    const self = this;
     const aliases = comp ? (() => { try { return JSON.parse(comp.aliases || '[]'); } catch (e) { return []; } })() : [];
-    const cats = ['电阻', '电容', '电感', 'IC', '晶振', '连接器', 'LED', '保险丝', '其他'];
+    const fallbackCats = ['电阻', '电容', '电感', 'IC', '晶振', '连接器', 'LED', '保险丝', '开关',
+      '二极管', '晶体管', '电池', '变压器', '电机', '测试点', '螺丝', '其他'];
+    const cats = ((this.settings && this.settings.categories) || fallbackCats).slice();
+    if (comp && cats.indexOf(comp.category) < 0) cats.push(comp.category);
     const presets = (this.settings && this.settings.footprint_presets) || {};
     const cat0 = comp ? comp.category : '电阻';
 
     const body = '' +
       '<label class="f">名称<input type="text" id="f-name" placeholder="如 10kΩ / 0.1uF / 1N4007" value="' + U.esc(comp ? comp.name : '') + '"></label>' +
-      '<label class="f">封装<input type="text" id="f-foot" list="fp-list" placeholder="如 0805 / C0402" value="' + U.esc(comp ? comp.footprint : '') + '">' +
-      '<datalist id="fp-list">' + (presets[cat0] || []).map(f => '<option value="' + U.esc(f) + '">').join('') + '</datalist>' +
-      '<small class="muted">按类别预设下拉，也可自由输入</small></label>' +
+      '<label class="f">封装<span class="combo">' +
+      '<input type="text" id="f-foot" autocomplete="off" placeholder="如 0805 / C0402" value="' + U.esc(comp ? comp.footprint : '') + '">' +
+      '<button type="button" class="combo-btn" id="f-foot-toggle" aria-label="选择封装预设" aria-haspopup="listbox" aria-expanded="false">' +
+      '<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>' +
+      '<div class="combo-list" id="f-foot-list" role="listbox" hidden></div>' +
+      '</span>' +
+      '<small class="muted">点击右侧箭头选择类别预设，也可直接输入</small></label>' +
       '<div class="row2">' +
       '<label class="f">类别<select id="f-cat">' + cats.map(c => '<option' + (comp && comp.category === c ? ' selected' : '') + '>' + c + '</option>').join('') + '</select></label>' +
       '<label class="f">单价(元/个)<input type="number" step="0.001" min="0" id="f-price" value="' + (comp ? comp.unit_price : '') + '"></label>' +
@@ -211,14 +217,92 @@ window.Views.components = {
     const fAlias = box.querySelector('#f-aliases');
     const fLoc = box.querySelector('#f-loc');
     const fFoot = box.querySelector('#f-foot');
-    const fpListEl = box.querySelector('#fp-list');
+    const fpListEl = box.querySelector('#f-foot-list');
+    const fpToggle = box.querySelector('#f-foot-toggle');
     const hintEl = box.querySelector('#f-alias-hint');
     let aliasDirty = false, locDirty = false;
+    let activeIdx = -1;
 
-    const datalistFor = cat => {
-      fpListEl.innerHTML = (presets[cat] || []).map(f => '<option value="' + U.esc(f) + '">').join('');
-      if (!comp && !(presets[cat] || []).length) fFoot.value = '';
+    /* ---------- 封装预设下拉：用可点击列表替代 datalist（iOS/触屏不弹原生 datalist） ---------- */
+    const comboItems = () => Array.prototype.slice.call(fpListEl.querySelectorAll('.combo-item'));
+
+    const setActive = i => {
+      const items = comboItems();
+      activeIdx = i;
+      items.forEach((el, n) => el.classList.toggle('active', n === i));
+      if (items[i] && items[i].scrollIntoView) items[i].scrollIntoView({ block: 'nearest' });
     };
+
+    const renderCombo = filterText => {
+      const q = filterText ? fFoot.value.trim().toLowerCase() : '';
+      const all = presets[fCat.value] || [];
+      const list = q ? all.filter(f => String(f).toLowerCase().indexOf(q) >= 0) : all;
+      activeIdx = -1;
+      fpListEl.innerHTML = list.length
+        ? list.map(f => '<div class="combo-item" role="option" data-v="' + U.esc(f) + '">' + U.esc(f) + '</div>').join('')
+        : '<div class="combo-empty">暂无匹配预设，可直接输入</div>';
+      fpListEl.querySelectorAll('.combo-item').forEach((el, i) => {
+        el.addEventListener('click', e => {
+          e.preventDefault();
+          e.stopPropagation();
+          choose(el.dataset.v);
+        });
+        el.addEventListener('pointerenter', () => setActive(i));
+      });
+    };
+
+    const closeCombo = () => {
+      fpListEl.hidden = true;
+      fpListEl.classList.remove('up');
+      fpToggle.setAttribute('aria-expanded', 'false');
+      document.removeEventListener('pointerdown', onOutside, true);
+      activeIdx = -1;
+    };
+
+    const onOutside = e => {
+      if (!document.body.contains(box)) { document.removeEventListener('pointerdown', onOutside, true); return; }
+      if (!box.querySelector('.combo').contains(e.target)) closeCombo();
+    };
+
+    const openCombo = () => {
+      renderCombo(false);
+      fpListEl.hidden = false;
+      fpToggle.setAttribute('aria-expanded', 'true');
+      fpListEl.classList.toggle('up', fpListEl.getBoundingClientRect().bottom > window.innerHeight - 8);
+      document.removeEventListener('pointerdown', onOutside, true);
+      document.addEventListener('pointerdown', onOutside, true);
+    };
+
+    const choose = value => {
+      fFoot.value = value;
+      closeCombo();
+      fFoot.focus({ preventScroll: true });
+    };
+
+    fpToggle.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (fpListEl.hidden) openCombo(); else closeCombo();
+    });
+    fFoot.addEventListener('click', () => { if (fpListEl.hidden) openCombo(); });
+    fFoot.addEventListener('input', () => { if (!fpListEl.hidden) renderCombo(true); });
+    fFoot.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (fpListEl.hidden) openCombo();
+        const items = comboItems();
+        if (!items.length) return;
+        const dir = e.key === 'ArrowDown' ? 1 : -1;
+        const next = activeIdx < 0 ? (dir > 0 ? 0 : items.length - 1)
+          : (activeIdx + dir + items.length) % items.length;
+        setActive(next);
+      } else if (e.key === 'Enter' && !fpListEl.hidden && activeIdx >= 0) {
+        e.preventDefault();
+        choose(comboItems()[activeIdx].dataset.v);
+      } else if (e.key === 'Escape') {
+        closeCombo();
+      }
+    });
 
     const genAlias = () => {
       const name = fName.value.trim();
@@ -242,7 +326,7 @@ window.Views.components = {
     };
 
     fCat.addEventListener('change', () => {
-      datalistFor(fCat.value);
+      closeCombo();
       if (isNew) { genAlias(); autoLoc(fCat.value, false); }
     });
     fName.addEventListener('input', genAlias);
@@ -251,13 +335,7 @@ window.Views.components = {
     box.querySelector('#f-loc-auto').addEventListener('click', () => autoLoc(fCat.value, true));
 
     // 初始化
-    if (isNew) {
-      datalistFor(cat0);
-      autoLoc(cat0, false);
-      genAlias();
-    } else {
-      datalistFor(cat0);
-    }
+    if (isNew) { autoLoc(cat0, false); genAlias(); }
   },
 
   openAdjust(comp, sign) {

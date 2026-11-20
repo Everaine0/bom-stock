@@ -12,6 +12,10 @@
     var data;
     if (ct.indexOf('application/json') >= 0) data = await r.json();
     else data = await r.text();
+    if (r.status === 401 && data && data.login_url && location.pathname.indexOf('/auth/') !== 0) {
+      location.href = data.login_url + '?next=' + encodeURIComponent(location.pathname + location.search);
+      throw new Error('登录已失效，正在跳转…');
+    }
     if (!r.ok) {
       var msg = (data && (data.detail || data.message)) || ('请求失败 ' + r.status);
       if (typeof msg !== 'string') msg = JSON.stringify(msg);

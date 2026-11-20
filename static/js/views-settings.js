@@ -2,7 +2,8 @@
 /* 设置页：基本(损耗/阈值) + 存放位置(每类别前缀/每盒槽位数/槽位位数) + 封装预设(每类别) */
 window.Views = window.Views || {};
 
-const SET_CATS = ['电阻', '电容', '电感', 'IC', '晶振', '连接器', 'LED', '保险丝', '其他'];
+const SET_CATS = ['电阻', '电容', '电感', 'IC', '晶振', '连接器', 'LED', '保险丝', '开关',
+  '二极管', '晶体管', '电池', '变压器', '电机', '测试点', '螺丝', '其他'];
 
 window.Views.settings = {
   async render(container) {
@@ -11,13 +12,14 @@ window.Views.settings = {
     catch (e) { container.innerHTML = '<div class="danger-box">加载失败：' + U.esc(e.message) + '</div>'; return; }
     const prefix = s.location_prefix || {};
     const presets = s.footprint_presets || {};
+    const cats = (Array.isArray(s.categories) && s.categories.length) ? s.categories : SET_CATS;
 
-    const pfxRow = SET_CATS.map((c, i) =>
+    const pfxRow = cats.map((c, i) =>
       '<div class="pfx-item"><span class="pref-k">' + U.esc(c) + '</span>' +
       '<input type="text" id="pfx-' + i + '" maxlength="4" placeholder="如 R" value="' + U.esc(prefix[c] || '') + '">' +
       '<span class="pref-exp">' + U.esc((prefix[c] || 'X') + '1-01') + '</span></div>'
     ).join('');
-    const fpRow = SET_CATS.map((c, i) =>
+    const fpRow = cats.map((c, i) =>
       '<div class="fp-item"><span class="pref-k">' + U.esc(c) + '</span>' +
       '<textarea id="fp-' + i + '" rows="2" placeholder="如 C0402, C0603, C0805…">' + U.esc((presets[c] || []).join(', ')) + '</textarea></div>'
     ).join('');
@@ -49,7 +51,7 @@ window.Views.settings = {
     container.querySelector('#s-save').addEventListener('click', async () => {
       const location_prefix = {};
       const footprint_presets = {};
-      SET_CATS.forEach((c, i) => {
+      cats.forEach((c, i) => {
         const p = container.querySelector('#pfx-' + i).value.trim();
         if (p) location_prefix[c] = p;
         const fp = container.querySelector('#fp-' + i).value
