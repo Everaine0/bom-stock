@@ -299,28 +299,42 @@ input[type=checkbox] { accent-color: var(--accent); width: auto; }
 
 /* 封装预设下拉（触屏可用，替代原生 datalist） */
 .combo { position: relative; display: block; margin-top: 6px; }
-label.f .combo input { margin-top: 0; padding-right: 44px; }
+label.f .combo input { margin-top: 0; padding-right: 50px; }
 .combo-btn {
-  position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
-  width: 32px; height: 32px; display: grid; place-items: center;
-  background: transparent; border: 0; border-radius: 8px;
-  color: var(--muted); cursor: pointer; touch-action: manipulation;
-}
-.combo-btn:hover { background: var(--panel3); color: var(--text); }
-.combo-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.combo-list {
-  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 80;
-  max-height: 230px; overflow-y: auto; -webkit-overflow-scrolling: touch;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
-  padding: 4px; box-shadow: 0 14px 34px rgb(0 0 0 / .24);
-}
-.combo-list.up { top: auto; bottom: calc(100% + 4px); }
-.combo-item {
-  padding: 9px 11px; border-radius: 7px; font-size: 13px; color: var(--text);
+  position: absolute; right: 1px; top: 1px; bottom: 1px; width: 40px;
+  display: grid; place-items: center;
+  background: var(--panel2); border: 0; border-left: 1px solid var(--line);
+  border-radius: 0 9px 9px 0; color: var(--muted);
   cursor: pointer; touch-action: manipulation;
 }
-.combo-item:hover, .combo-item.active { background: var(--accent-soft); color: var(--accent); }
-.combo-empty { padding: 9px 11px; color: var(--muted); font-size: 12px; }
+.combo-btn:hover { background: var(--panel3); color: var(--text); }
+.combo-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.combo-list {
+  position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 80;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 6px;
+  max-height: min(280px, 42vh); overflow-y: auto; -webkit-overflow-scrolling: touch;
+  padding: 8px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 18px 40px rgb(0 0 0 / .16), 0 2px 8px rgb(0 0 0 / .06);
+}
+.combo-list[hidden] { display: none; }
+.combo-list.up { top: auto; bottom: calc(100% + 6px); }
+.combo-item {
+  position: relative; display: block; min-height: 34px; padding: 7px 10px;
+  border: 1px solid transparent; border-radius: 8px; background: var(--panel2);
+  color: var(--text); font-family: var(--mono); font-size: 12.5px; line-height: 1.5;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  cursor: pointer; touch-action: manipulation;
+}
+.combo-item:hover, .combo-item.active {
+  background: var(--accent-soft); color: var(--accent); border-color: var(--accent);
+}
+.combo-item.current { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); padding-right: 28px; }
+.combo-item.current::after {
+  content: "✓"; position: absolute; right: 9px; top: 50%; transform: translateY(-50%);
+  font-family: var(--font); font-size: 11px; color: var(--accent);
+}
+.combo-empty { grid-column: 1 / -1; padding: 12px; text-align: center; color: var(--muted); font-size: 12px; }
 
 /* 文件选择区 */
 .dropzone {
