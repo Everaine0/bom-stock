@@ -17,9 +17,13 @@
 - 主机：debian（10.10.10.11），目录 `/srv/stacks/bomstock`，容器名 `bom-stock`，
   宿主端口 `9402`，对外 `http://8.146.238.150:10402`（frps 转发）。
 - 数据：`/srv/stacks/bomstock/data`（root 所有，写入前先备份）。
-- 2026-11-20 之前是「本地构建镜像 → docker save / load」的方式；本次改为在
-  `/srv/stacks/bomstock` 拉取 Git 仓库后 `sudo docker compose up -d --build`。
-- 更新步骤：
+- 目录已是 Git checkout（origin `http://127.0.0.1:9200/everaine/bom-stock.git`），
+  `git pull` 时如本机 git 代理配置失效，加 `-c http.proxy=`。
+- 2026-11-20 部署：本地构建 `bom-stock:final`（镜像 sha256
+  `745a225c25b48731a94da2c0196db8ab8b3688784ecc2f1534faff2c865ba54e`），
+  上传后 `docker load`、tag 为 `bom-stock:latest`、`docker compose up -d`。
+  旧镜像保留为 `bom-stock:rollback-20261120-1138`。
+- 以后更新（二选一）：
   ```bash
   cd /srv/stacks/bomstock
   sudo docker tag bom-stock:latest bom-stock:rollback-$(date +%Y%m%d-%H%M) || true
@@ -27,13 +31,15 @@
   sudo docker compose up -d --build
   curl -fsS http://127.0.0.1:9402/api/health
   ```
-- 回滚：
+  或本地构建后 `docker save | gzip` 上传，在 debian `docker load` 再 tag/up。
+- 回滚（2026-11-20 版本）：
   ```bash
   cd /srv/stacks/bomstock
-  sudo docker tag bom-stock:rollback-<时间> bom-stock:latest
+  sudo docker tag bom-stock:rollback-20261120-1138 bom-stock:latest
   sudo docker compose up -d
   ```
-  compose 文件 / `.env` 改动回滚用同目录下带时间戳的备份。
+  compose 备份 `docker-compose.yml.pre-oidc-20261120`；数据库备份
+  `data/bom_stock.db.pre-oidc-20261120-113842`。
 
 ## OIDC（frpc service hub）
 
@@ -64,8 +70,12 @@
 
 ## 进度
 
-- 2026-11-20：封装预设触屏下拉、螺丝类别与预设、OIDC 登录、Hub 应用接入、debian 部署。
+- 2026-11-20：封装预设触屏下拉、螺丝类别与预设、OIDC 登录、Hub 应用接入、debian 部署均已完成。
+- 验证：`/api/health` 200；未登录页面 303、API 401；公网 login 的 redirect_uri 正确；
+  从 Hub 真实账号完成 authorize → callback → `/api/settings` 全链路，会话 Cookie
+  `HttpOnly; SameSite=lax; Max-Age=604800`；线上 19 种元件 / 24 条流水未变。
 - 待确认：除 everaine 外的 Hub 账号是否允许使用元件仓（当前放行全部已认证账号）。
+- 安全：OIDC client secret 在生成后重置过一次，旧值已失效；现行值只在 debian 的 `.env`。
 
 ## 录入数据审阅（2026-11-20）
 
