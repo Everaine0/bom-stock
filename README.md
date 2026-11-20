@@ -77,7 +77,7 @@ python -m uvicorn app.main:app --host 0.0.0.0 --port 8080
    - client_id：`bom-stock`
    - 回调地址：`http://<实际访问地址>/auth/callback`。不填 `OIDC_REDIRECT_URI` 时按浏览器 Host 自动生成，
      走公网、局域网两种地址就在 Hub 里登记两条。
-   - 第一方内部工具可关闭「需要授权确认」，登录时直接 SSO。
+   - 第一方内部工具建议关闭「需要授权确认」，登录时直接 SSO。
 2. 复制 `.env.example` 为 `.env`（已被 `.gitignore` 忽略），填写 Hub 地址、client_id / secret 和
    `AUTH_SESSION_SECRET`（`openssl rand -hex 32`）。
 3. Hub 用内部 CA 签发 HTTPS 证书时，把根证书放到 `certs/frpc-hub-ca.pem`（compose 挂载到 `/certs`），
@@ -98,6 +98,9 @@ python -m uvicorn app.main:app --host 0.0.0.0 --port 8080
 
 > Hub 侧跨站 SSO 需要 `COOKIE_SAMESITE=lax`。Hub 默认 `strict` 时，从元件仓跳到 Hub 的首次请求不会带上
 > Hub 登录 Cookie，会要求重新登录（仍能完成登录，只是每次多一步）。
+>
+> Hub 使用内部 CA 签发 HTTPS 证书时，手机 / 电脑浏览器也要安装 Hub 根证书（Hub 管理后台可下载
+> `.pem` / `.cer` / `.mobileconfig`），否则跳转 Hub 会先看到证书警告；服务端信任由 `OIDC_CA_BUNDLE` 解决。
 
 ## 目录
 
