@@ -237,9 +237,16 @@ window.Views.components = {
       const q = filterText ? fFoot.value.trim().toLowerCase() : '';
       const all = presets[fCat.value] || [];
       const list = q ? all.filter(f => String(f).toLowerCase().indexOf(q) >= 0) : all;
+      const current = fFoot.value.trim().toLowerCase();
       activeIdx = -1;
       fpListEl.innerHTML = list.length
-        ? list.map(f => '<div class="combo-item" role="option" data-v="' + U.esc(f) + '">' + U.esc(f) + '</div>').join('')
+        ? list.map(f => {
+          const value = String(f);
+          const isCurrent = value.trim().toLowerCase() === current;
+          return '<div class="combo-item' + (isCurrent ? ' current' : '') + '" role="option" aria-selected="' +
+            (isCurrent ? 'true' : 'false') + '" title="' + U.esc(value) + '" data-v="' + U.esc(value) + '">' +
+            U.esc(value) + '</div>';
+        }).join('')
         : '<div class="combo-empty">暂无匹配预设，可直接输入</div>';
       fpListEl.querySelectorAll('.combo-item').forEach((el, i) => {
         el.addEventListener('click', e => {
@@ -284,7 +291,10 @@ window.Views.components = {
       e.stopPropagation();
       if (fpListEl.hidden) openCombo(); else closeCombo();
     });
-    fFoot.addEventListener('click', () => { if (fpListEl.hidden) openCombo(); });
+    // 桌面端点输入框只聚焦，避免编辑时弹层遮住表单；触屏保留“点输入框也能展开”的习惯
+    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+      fFoot.addEventListener('click', () => { if (fpListEl.hidden) openCombo(); });
+    }
     fFoot.addEventListener('input', () => { if (!fpListEl.hidden) renderCombo(true); });
     fFoot.addEventListener('keydown', e => {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
