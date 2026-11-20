@@ -11,12 +11,21 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import auth
 from . import bom as bom_mod
 from . import db
 from . import matching
 
 app = FastAPI(title="元件仓")
 db.init_db()
+
+
+@app.middleware("http")
+async def auth_guard(request, call_next):
+    if not auth.is_public(request.url.path) and not auth.current_session(request):
+        return auth.unauthorized(request)
+    return await call_next(request)
+
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
@@ -776,8 +785,14 @@ def api_purchases_shortages():
 
 
 # ---------------------------------------------------------------- settings
+# 固定类别顺序：前后端共用，避免 BOM 自动分类出的类别在编辑表单里丢失。
+CATEGORIES = ["电阻", "电容", "电感", "IC", "晶振", "连接器", "LED", "保险丝",
+              "开关", "二极管", "晶体管", "电池", "变压器", "电机", "测试点", "螺丝", "其他"]
+
 DEFAULT_PREFIX = {"电阻": "R", "电容": "C", "电感": "L", "IC": "U", "晶振": "Y",
-                  "连接器": "J", "LED": "LED", "保险丝": "F", "其他": "X"}
+                  "连接器": "J", "LED": "LED", "保险丝": "F", "开关": "SW",
+                  "二极管": "D", "晶体管": "Q", "电池": "BT", "变压器": "T",
+                  "电机": "M", "测试点": "TP", "螺丝": "S", "其他": "X"}
 
 # 默认封装预设（立创 EDA 命名风格，可在设置页修改）
 DEFAULT_PRESETS = {
@@ -792,6 +807,7 @@ DEFAULT_PRESETS = {
               "VH3.96-2P", "USB-A_4P", "USB-C_16P", "RJ45-8P"],
     "LED": ["LED-0402", "LED-0603", "LED-0805", "LED-1206", "LED-3528", "LED-3mm", "LED-5mm"],
     "保险丝": ["F0402", "F0603", "F0805", "F1206", "F1210"],
+    "螺丝": ["M1.2", "M1.4", "M1.6", "M2", "M2.5", "M3", "M3.5", "M4", "M5", "M6", "M8", "M10"],
     "其他": [],
 }
 
@@ -878,6 +894,7 @@ def api_settings():
         "slots_per_box": _setting_json("slots_per_box", 8),
         "slot_digits": _setting_json("slot_digits", 2),
         "footprint_presets": merged_presets(),
+        "categories": CATEGORIES,
     }
 
 
@@ -1084,6 +1101,10 @@ async def api_backup_import(file: UploadFile = File(...)):
         pass
     db.restore_all(data)
     return {"ok": True, "restored_components": len(data.get("components", []))}
+
+
+# ---------------------------------------------------------------- auth
+app.include_router(auth.router)
 
 
 # ---------------------------------------------------------------- static
