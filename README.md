@@ -68,48 +68,12 @@ set DATA_DIR=data
 python -m uvicorn app.main:app --host 0.0.0.0 --port 8080
 ```
 
-## OIDC 单点登录（可选）
-
-未配置 `OIDC_ISSUER` 时保持原来的局域网免登录模式。配置后页面与 API 全站要求登录：
-未登录访问页面会 302 到 frpc service hub，访问 API 返回 401。
-
-1. 在 frpc hub「管理后台 → 应用接入」注册应用（或调用 `POST /api/admin/oauth-clients`）：
-   - client_id：`bom-stock`
-   - 回调地址：`http://<实际访问地址>/auth/callback`。不填 `OIDC_REDIRECT_URI` 时按浏览器 Host 自动生成，
-     走公网、局域网两种地址就在 Hub 里登记两条。
-   - 第一方内部工具建议关闭「需要授权确认」，登录时直接 SSO。
-2. 复制 `.env.example` 为 `.env`（已被 `.gitignore` 忽略），填写 Hub 地址、client_id / secret 和
-   `AUTH_SESSION_SECRET`（`openssl rand -hex 32`）。
-3. Hub 用内部 CA 签发 HTTPS 证书时，把根证书放到 `certs/frpc-hub-ca.pem`（compose 挂载到 `/certs`），
-   并设置 `OIDC_CA_BUNDLE=/certs/frpc-hub-ca.pem`；公共 CA 证书可留空。
-4. 重新构建启动：`docker compose up -d --build`。
-
-| 变量 | 说明 |
-| --- | --- |
-| `OIDC_ISSUER` | 身份服务 issuer，必须与 discovery 文档完全一致 |
-| `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | Hub 应用接入里登记的客户端 |
-| `OIDC_REDIRECT_URI` | 可留空；留空时按请求 origin 生成 |
-| `OIDC_SCOPES` | 默认 `openid profile email` |
-| `OIDC_ALLOWED_USERS` / `OIDC_REQUIRED_ROLES` | 逗号分隔的可选访问控制；都留空表示任何已认证账号可访问 |
-| `OIDC_CA_BUNDLE` | 额外信任的 CA 证书路径（容器内） |
-| `AUTH_SESSION_SECRET` | 会话签名密钥，必填，泄露后需要更换并让所有会话失效 |
-| `AUTH_SESSION_MAX_AGE_SECONDS` | 会话有效期，默认 7 天 |
-| `AUTH_COOKIE_SECURE` | `auto` / `true` / `false`；HTTPS 访问时设 `true` |
-
-> Hub 侧跨站 SSO 需要 `COOKIE_SAMESITE=lax`。Hub 默认 `strict` 时，从元件仓跳到 Hub 的首次请求不会带上
-> Hub 登录 Cookie，会要求重新登录（仍能完成登录，只是每次多一步）。
->
-> Hub 使用内部 CA 签发 HTTPS 证书时，手机 / 电脑浏览器也要安装 Hub 根证书（Hub 管理后台可下载
-> `.pem` / `.cer` / `.mobileconfig`），否则跳转 Hub 会先看到证书警告；服务端信任由 `OIDC_CA_BUNDLE` 解决。
-
 ## 目录
 
 ```
-app/            FastAPI 后端（db / matching / bom 解析 / OIDC / main 路由）
+app/            FastAPI 后端（db / matching / bom 解析 / main 路由）
 static/         前端（原生 HTML/CSS/JS，中文，无构建）
 data/           运行时生成的 SQLite 数据库（可整体备份）
-certs/          可选：OIDC 身份服务的内部 CA 证书（不入库）
-.env            可选：OIDC / 端口配置（不入库，模板见 .env.example）
 ```
 
 ## 开源协议
