@@ -3,30 +3,52 @@
 ## 项目
 
 元件仓（bom-stock）：FastAPI + 原生前端 + SQLite，Docker 部署。仓库
-`http://8.146.238.150:10200/everaine/bom-stock.git`。
+`https://gitea.local.zleap.fyi/everaine/bom-stock.git`；debian 上以
+`http://127.0.0.1:9200/everaine/bom-stock.git` 拉取（同一 Gitea）。
 
 ## 运行
 
 - 本地：`docker compose up -d --build`，浏览器 `http://127.0.0.1:8080`。
 - 直跑 Python：`DATA_DIR=data python -m uvicorn app.main:app --host 0.0.0.0 --port 8080`（需先装 requirements）。
 - 数据：容器内 `/data/bom_stock.db`，宿主 `./data`。
-- 环境变量：模板 `.env.example`；`.env` 与 `certs/` 均被 .gitignore 忽略。
+- 无登录：局域网直接访问（2026-12-05 移除 OIDC）。不再需要 `.env`、`certs/`。
 
 ## 部署（debian）
 
-- 主机：debian（10.10.10.11），目录 `/srv/stacks/bomstock`，容器名 `bom-stock`，
-  宿主端口 `9402`，对外 `http://8.146.238.150:10402`（frps 转发）。
+- 主机 debian（10.10.10.11），目录 `/srv/stacks/bomstock`，容器 `bom-stock`，
+  宿主端口 `9402`，局域网入口 `http://10.10.10.11:9402`。
+- 端口由服务器本地 `docker-compose.override.yml` 覆盖（未入库，已写入
+  `.git/info/exclude`）。`git pull` 不会带回它，换机器或重装时要重建：
+
+  ```yaml
+  services:
+    bom-stock:
+      ports: !override
+        - "9402:8080"
+  ```
+
 - 数据：`/srv/stacks/bomstock/data`（root 所有，写入前先备份）。
-- 目录已是 Git checkout（origin `http://127.0.0.1:9200/everaine/bom-stock.git`），
-  `git pull` 时如本机 git 代理配置失效，加 `-c http.proxy=`。
-- 2026-11-20 部署：本地构建 `bom-stock:final`（镜像 sha256
-  `745a225c25b48731a94da2c0196db8ab8b3688784ecc2f1534faff2c865ba54e`），
-  上传后 `docker load`、tag 为 `bom-stock:latest`、`docker compose up -d`。
-  旧镜像保留为 `bom-stock:rollback-20261120-1138`。
-- 2026-11-20 12:00 UI 更新：封装预设改为芯片网格、桌面端点输入框不再误弹；镜像 tar sha256
-  `08d62b49d460c6176e769da4cc7f76a5cfee66b3752803121b72331661c8ac61`，旧镜像
-  `bom-stock:rollback-ui-20261120-1200`。
-- 以后更新（二选一）：
+- 2026-12-05 去 OIDC 部署记录：
+  - 代码提交 `e4d0f8c`；镜像 `bom-stock:candidate-oidc-removal` → `bom-stock:latest`，
+    image id `e6965bfc2451`（2026-12-05 17:47 构建）。
+  - 回滚镜像 `bom-stock:rollback-oidc-20261205-1730`（旧 OIDC 版，`b11d97485cf1`）。
+  - 数据库备份 `data/bom_stock.db.pre-oidc-removal-20261205-1730`。
+  - 已删除服务器 `.env`（OIDC client secret）与 `certs/`（Hub 内部 CA）。
+    旧 compose 备份 `docker-compose.yml.pre-oidc-20261120` 保留。
+- 构建坑：Docker Hub 镜像站 `docker.1panel.live` 返回 403；先
+  `docker pull registry-1.docker.io/library/python:3.13-slim` 并
+  `docker tag ... python:3.13-slim`，再构建：
+
+  ```bash
+  docker build --pull=false \
+    --build-arg HTTP_PROXY=http://10.10.10.3:7890 \
+    --build-arg HTTPS_PROXY=http://10.10.10.3:7890 \
+    -t bom-stock:latest .
+  ```
+
+  不加代理构建参数时 pip 直连 PyPI 极慢（约 10 KB/s）。
+- 以后更新（端口覆盖文件已存在）：
+
   ```bash
   cd /srv/stacks/bomstock
   sudo docker tag bom-stock:latest bom-stock:rollback-$(date +%Y%m%d-%H%M) || true
@@ -34,34 +56,30 @@
   sudo docker compose up -d --build
   curl -fsS http://127.0.0.1:9402/api/health
   ```
-  或本地构建后 `docker save | gzip` 上传，在 debian `docker load` 再 tag/up。
-- 回滚（2026-11-20 12:00 之前）：
+
+- 回滚：
+
   ```bash
   cd /srv/stacks/bomstock
-  sudo docker tag bom-stock:rollback-ui-20261120-1200 bom-stock:latest
+  sudo docker tag bom-stock:rollback-oidc-20261205-1730 bom-stock:latest
   sudo docker compose up -d
   ```
-  再往前回滚用 `bom-stock:rollback-20261120-1138`。
-  compose 备份 `docker-compose.yml.pre-oidc-20261120`；数据库备份
-  `data/bom_stock.db.pre-oidc-20261120-113842`。
 
-## OIDC（frpc service hub）
+  回滚到 OIDC 版需恢复 `.env`、`certs/frpc-hub-ca.pem`，并在 Hub 重置 client secret；
+  只想回到无 OIDC 的旧版可用 `bom-stock:rollback-20261120-1138`（2026-08-20 构建，功能较旧）。
 
-- Hub：`https://8.146.238.150:9083`，OIDC client_id `bom-stock`，名称「元件仓」。
-- 已登记回调：
-  - `http://8.146.238.150:10402/auth/callback`
-  - `http://10.10.10.11:9402/auth/callback`
-- `requires_consent=false`（第一方应用直接 SSO）。
-- 客户端密钥只在 debian `/srv/stacks/bomstock/.env` 的 `OIDC_CLIENT_SECRET`；Hub 侧只能重置不能查看。
-  如怀疑泄露，在 Hub「应用接入 → 元件仓 → 重置密钥」后同步改 `.env` 并重启。
-- Hub 根证书：`/srv/stacks/bomstock/certs/frpc-hub-ca.pem`，容器内挂载为 `/certs`，
-  `OIDC_CA_BUNDLE=/certs/frpc-hub-ca.pem`。Hub 证书轮换后需重新下载根证书。
-- Hub 侧为支持跨站 SSO 改了两项（备份 `/opt/minedocker/Frpc Service Hub/.env.pre-oidc-20261120-112619`）：
-  `OIDC_ISSUER=https://8.146.238.150:9083`、`COOKIE_SAMESITE=lax`，并重建了 app 容器。
-- 访问控制：`OIDC_ALLOWED_USERS`、`OIDC_REQUIRED_ROLES` 默认留空 = 任何通过 Hub 认证的账号可访问。
-  要收紧就填用户名或角色 key（如 `admin`），改完重启容器。
-- 会话：`AUTH_SESSION_SECRET` 随机 64 hex，`AUTH_SESSION_MAX_AGE_SECONDS` 默认 7 天。
-  停用 Hub 账号不会立刻踢掉已有元件仓会话，缩短有效期或换 secret 可立即失效。
+## OIDC 已移除（2026-12-05）
+
+- 代码：删除 `app/auth.py`；`main.py` 去掉鉴权中间件与 auth 路由；前端去掉登录块与
+  401 跳转；`style.css` 去掉 `.auth-*`；`requirements.txt` 去掉 `PyJWT[crypto]`、
+  `cryptography`；`.env.example` 删除；compose 去掉 OIDC/AUTH 变量与 `certs` 挂载。
+- Hub 侧残留（不影响运行，未改动）：
+  - OAuth client `bom-stock`（名称「元件仓」）仍 active，回调仍登记 10402 与
+    `http://10.10.10.11:9402/auth/callback`；如不再需要可在 Hub「应用接入」删除。
+  - Hub 服务 `service:23`（原件仓）已于 2026-12-02 23:51 被删除，因此公网
+    `http://8.146.238.150:10402` 不再通；当前可用入口是局域网 `http://10.10.10.11:9402`。
+  - 如需恢复公网入口，需在 Hub 重建服务/端口（remote 10402 → local 10.10.10.11:9402）
+    或另配 frpc；这条与本次去 OIDC 无关，之前已断。
 
 ## 已知坑
 
@@ -69,22 +87,24 @@
   芯片网格（`.combo`），并且选项点击要 `preventDefault()`，否则 label 会把点击转发给输入框把列表重新打开。
 - 桌面端只有点右侧箭头/键盘 ↓ 才展开；触屏（`pointer: coarse`）点输入框也会展开。改完静态文件
   后浏览器可能需要硬刷新，页面没有资源版本号。
-- 浏览器访问 Hub 使用内部 CA 证书，客户端需要安装 Hub 根证书（Hub 管理后台可下载
-  `.pem/.cer/.mobileconfig`），否则会看到证书警告；服务端信任由 `OIDC_CA_BUNDLE` 解决。
-- Hub 的 `OIDC_ISSUER` 固定为对外地址；若以后改域名/端口，需同步改元件仓 `OIDC_ISSUER` 与回调。
-- 新增依赖 `PyJWT[crypto]` 与 `cryptography` 已按版本钉住；镜像构建需要能访问 PyPI。
+- 端口覆盖文件 `docker-compose.override.yml` 不在仓库里；新机器部署必须重建，否则容器会映射到
+  8080，frps/反代与文档里的 9402 全部对不上。
+- 公网 10402 依赖 Hub 服务记录，记录被删后 frps 不会监听该端口（直连表现为连接拒绝）；
+  排查入口应在 Hub「服务」与 gateway `/etc/frp/frpc.toml` 的 hub-managed 段。
 
 ## 进度
 
-- 2026-11-20：封装预设触屏下拉、螺丝类别与预设、OIDC 登录、Hub 应用接入、debian 部署均已完成。
-- 验证：`/api/health` 200；未登录页面 303、API 401；公网 login 的 redirect_uri 正确；
-  从 Hub 真实账号完成 authorize → callback → `/api/settings` 全链路，会话 Cookie
-  `HttpOnly; SameSite=lax; Max-Age=604800`；线上 19 种元件 / 24 条流水未变。
-- 待确认：除 everaine 外的 Hub 账号是否允许使用元件仓（当前放行全部已认证账号）。
-- 安全：OIDC client secret 在生成后重置过一次，旧值已失效；现行值只在 debian 的 `.env`。
+- 2026-11-20：封装预设触屏下拉、螺丝类别与预设、OIDC 登录、Hub 应用接入、debian 部署完成。
+- 2026-12-05：移除 OIDC 并部署 debian。验证：容器 healthy；`/api/health` 200；首页、
+  `/api/settings`、`/api/components` 无 Cookie 200；`/auth/login`、`/auth/callback`、
+  `/api/auth/me`、`/auth/logout` 均 404；容器环境无 OIDC/AUTH 变量；镜像内无
+  `jwt` / `cryptography`；局域网 10.10.10.11:9402 200。线上数据保持 48 种元件、
+  57 条流水、0 个项目、库存 21535，与部署前一致。
+- 待确认：debian 线上数据是否按「录入数据审阅」修正（分类 / 封装 / 位置 / 阈值）。
 
 ## 录入数据审阅（2026-11-20）
 
-线上 19 种元件、0 个项目。主要问题：11 种元件归在「其他」，其中开关、DC 座、Type-C、排针
-应归到「开关 / 连接器」；LED 名称「翠绿」缺少规格；部分封装填「插件 / SMD / 飞达料槽」而非封装；
-位置「飞达料槽 / 抽屉03」不符合 `前缀+盒子-槽位` 自动分配格式；高用量 SMD 阈值 10 偏低。
+- 线上现有 48 种元件、0 个项目（数据库 2026-11-20 14:03 更新）。早期 19 种时的审阅结论仍适用：
+  16 种归在「其他」；「翠绿」缺规格；封装列混入「插件 / SMD / 飞达料槽」；位置
+  「飞达料槽 / 抽屉03」不符合 `前缀+盒子-槽位` 自动分配格式；高用量 SMD 阈值 10 偏低。
+- 当前全局阈值 10、损耗 2%、`slots_per_box=24`；未自动改动，等待确认。
