@@ -11,20 +11,12 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth
 from . import bom as bom_mod
 from . import db
 from . import matching
 
 app = FastAPI(title="元件仓")
 db.init_db()
-
-
-@app.middleware("http")
-async def auth_guard(request, call_next):
-    if not auth.is_public(request.url.path) and not auth.current_session(request):
-        return auth.unauthorized(request)
-    return await call_next(request)
 
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -1101,10 +1093,6 @@ async def api_backup_import(file: UploadFile = File(...)):
         pass
     db.restore_all(data)
     return {"ok": True, "restored_components": len(data.get("components", []))}
-
-
-# ---------------------------------------------------------------- auth
-app.include_router(auth.router)
 
 
 # ---------------------------------------------------------------- static

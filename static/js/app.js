@@ -47,29 +47,10 @@
     }
   };
 
-  // ---------- 登录身份 ----------
-  async function loadAuth() {
-    var chip = document.getElementById('auth-chip');
-    if (!chip) return;
-    try {
-      var me = await Api.get('/auth/me');
-      if (me.auth !== 'oidc' || !me.authenticated || !me.user) return;
-      var name = me.user.name || me.user.username || '已登录';
-      document.getElementById('auth-name').textContent = name;
-      document.getElementById('auth-avatar').textContent = name.slice(0, 1);
-      chip.hidden = false;
-      document.getElementById('logout-btn').addEventListener('click', async function () {
-        try { await Api.post('/auth/logout'); } catch (e) {}
-        location.href = '/';
-      });
-    } catch (e) {}
-  }
-
   document.addEventListener('DOMContentLoaded', function () {
     document.querySelectorAll('#nav button').forEach(function (b) {
       b.addEventListener('click', function () { App.go(b.dataset.view); });
     });
-    loadAuth();
     App.go('overview');
   });
 })();
