@@ -43,6 +43,12 @@ const observed = new WeakSet<Element>()
 
 const hasCategory = computed(() => (stats.value?.by_category.length ?? 0) > 0)
 const hasMonthly = computed(() => (stats.value?.trend.length ?? 0) > 0)
+const showAllWarnings = ref(false)
+const WARNING_PREVIEW_LIMIT = 8
+const visibleWarnings = computed(() => {
+  const list = stats.value?.warning_components ?? []
+  return showAllWarnings.value ? list : list.slice(0, WARNING_PREVIEW_LIMIT)
+})
 
 async function load(): Promise<void> {
   loading.value = true
@@ -412,25 +418,40 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="card">
-        <h2>预警 / 缺货元件清单 <span class="sub">按库存从低到高</span></h2>
+        <h2>
+          预警 / 缺货元件清单
+          <span class="sub">共 {{ stats.warning_components.length }} 种 · 按库存从低到高</span>
+          <span class="spacer"></span>
+          <button
+            v-if="stats.warning_components.length > WARNING_PREVIEW_LIMIT"
+            class="btn sm ghost"
+            type="button"
+            @click="showAllWarnings = !showAllWarnings"
+          >
+            {{ showAllWarnings ? '收起' : `展开全部 (${stats.warning_components.length})` }}
+          </button>
+        </h2>
         <div v-if="stats.warning_components.length" class="warning-list">
-          <div v-for="item in stats.warning_components" :key="item.id" class="warning-row">
-            <span class="dot" :class="item.status === 'out' ? 'out' : 'warn'"></span>
-            <div class="warning-main">
-              <b>{{ item.name }}</b>
-              <div class="warning-meta">
-                {{ item.footprint || '无封装' }} · {{ item.category }} ·
-                {{ item.location || '未分配位置' }}
-              </div>
+          <div v-for="item in visibleWarnings" :key="item.id" class="warning-row">
+            <div class="warning-top">
+              <span class="dot" :class="item.status === 'out' ? 'out' : 'warn'"></span>
+              <span class="warning-name" :title="item.name">{{ item.name }}</span>
+              <span class="warning-qty">
+                <b :style="{ color: item.status === 'out' ? 'var(--danger)' : 'var(--warn)' }">{{ fmtNum(item.qty) }}</b>
+                <span class="muted"> / {{ fmtNum(item.threshold) }}</span>
+              </span>
             </div>
-            <div class="warning-meta">
-              库存
-              <b :style="{ color: item.status === 'out' ? 'var(--danger)' : 'var(--warn)' }">{{ fmtNum(item.qty) }}</b>
-              / 阈值 {{ fmtNum(item.threshold) }}
-            </div>
-            <div class="bar">
-              <button class="btn sm" type="button" @click="goComponents(item.name)">查元件</button>
-              <button class="btn sm ghost" type="button" @click="goLogs(item.id)">看流水</button>
+            <div class="warning-bot">
+              <span
+                class="warning-meta"
+                :title="`${item.footprint || '无封装'} · ${item.category} · ${item.location || '未分配位置'}`"
+              >
+                {{ item.footprint || '无封装' }} · {{ item.location || item.category }}
+              </span>
+              <span class="warning-links">
+                <a @click.prevent="goComponents(item.name)">元件</a>
+                <a @click.prevent="goLogs(item.id)">流水</a>
+              </span>
             </div>
           </div>
         </div>
