@@ -3,12 +3,9 @@
 ## State
 
 - 已完成 Go 1.24 + Vue 3/TS 单二进制重构，并已替换车库 `Debian01` 原 Docker 部署为 `systemd` 原生单二进制服务（`bom-stock.service`），原数据库全部 48 种元件 / 57 条流水 / 2 个草稿项目无损迁移。
-- 最新回滚命令（在 `车库Debian01` 执行，退回旧版 Python Docker 容器与迁移前数据库）：
+- 最新回滚命令（在 `车库Debian01` 执行，退回上一个 Go 二进制版本）：
   ```bash
-  sudo systemctl disable --now bom-stock.service && \
-  sudo cp -p /srv/stacks/bomstock/data/bom_stock.db.pre-go-20261214 /srv/stacks/bomstock/data/bom_stock.db && \
-  sudo docker tag bom-stock:rollback-python-20261214 bom-stock:latest && \
-  sudo docker compose -f /srv/stacks/bomstock/docker-compose.yml.pre-go-20261214 -f /srv/stacks/bomstock/docker-compose.override.yml up -d
+  sudo cp -p /srv/stacks/bomstock/bin/bom-stock.prev /srv/stacks/bomstock/bin/bom-stock && sudo systemctl restart bom-stock.service
   ```
 
 ## Notes & gotchas
