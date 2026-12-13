@@ -402,10 +402,14 @@ a.link:hover { text-decoration: underline; }
 /* bind picker */
 .bind-list { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow-y: auto; margin-top: 4px; }
 .bind-option {
-  display: block; width: 100%; text-align: left; padding: 9px 11px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; text-align: left; padding: 8px 11px;
   border: 1px solid var(--line); border-radius: 9px; background: var(--panel2);
   color: var(--text); font-size: 13px; cursor: pointer;
 }
+.bind-main { min-width: 0; overflow-wrap: anywhere; }
+.bind-tags { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.bind-tags .tag { font-size: 11px; padding: 1px 7px; line-height: 1.5; }
 .bind-option:hover { border-color: var(--accent); }
 .bind-option.selected { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 

@@ -24,7 +24,7 @@ import {
   projectStatusName,
   projectStatusTag,
 } from '../utils/format'
-import { unitEqMatch } from '../utils/units'
+import { rankBindCandidates } from '../utils/fuzzyBind'
 
 const kindName: Record<string, string> = { pcb: 'PCB打板', stencil: '钢网' }
 
@@ -202,23 +202,8 @@ const bindTarget = ref<ProjectItem | null>(null)
 const bindSearch = ref('')
 const bindSelected = ref(0)
 
-const bindList = computed(() => {
-  const needle = bindSearch.value.trim().toLowerCase()
-  if (!needle) return components.value
-  return components.value.filter((component) => {
-    const hay = [
-      component.name,
-      component.footprint,
-      component.category,
-      component.location,
-      component.aliases,
-      component.alias_list.join(' '),
-    ]
-      .join(' ')
-      .toLowerCase()
-    return hay.includes(needle) || unitEqMatch(needle, hay)
-  })
-})
+const bindList = computed(() => rankBindCandidates(bindTarget.value, components.value, bindSearch.value))
+const quickBinding = ref(false)
 
 function openBind(item: ProjectItem): void {
   bindTarget.value = item
@@ -236,6 +221,20 @@ async function saveBind(): Promise<void> {
   })
   toast('已绑定')
   void refreshPreservingScroll()
+}
+
+async function quickBind(componentId: number): Promise<void> {
+  if (quickBinding.value) return
+  bindSelected.value = componentId
+  quickBinding.value = true
+  try {
+    await saveBind()
+    bindOpen.value = false
+  } catch (err) {
+    toast(errorMessage(err), 'err')
+  } finally {
+    quickBinding.value = false
+  }
 }
 
 /* ------------------------------------------------------------ purchase modal */
@@ -814,23 +813,46 @@ onMounted(() => load())
     <AppModal v-model="bindOpen" title="绑定元件" :on-ok="saveBind">
       <p style="margin-bottom: 10px">
         待匹配：<b>{{ bindTarget?.name }}</b>
-        <span class="muted small">{{ bindTarget?.footprint }}</span>
+        <span class="muted small">
+          {{ bindTarget?.footprint ? ' · ' + bindTarget.footprint : '' }}
+          {{ bindTarget?.designator ? ' · ' + bindTarget.designator : '' }}
+        </span>
       </p>
       <label class="f">
         搜索
-        <input v-model="bindSearch" type="text" placeholder="按名称/封装/别名/位置过滤，支持单位换算" />
+        <input
+          v-model="bindSearch"
+          type="text"
+          placeholder="已按相似度优先排序；支持多词模糊与单位换算，双击可直接绑定"
+        />
       </label>
       <div class="bind-list">
         <button
-          v-for="component in bindList"
-          :key="component.id"
+          v-for="entry in bindList"
+          :key="entry.component.id"
           type="button"
           class="bind-option"
-          :class="{ selected: bindSelected === component.id }"
-          @click="bindSelected = component.id"
+          :class="{ selected: bindSelected === entry.component.id }"
+          @click="bindSelected = entry.component.id"
+          @dblclick="quickBind(entry.component.id)"
         >
-          <b>{{ component.name }}</b>
-          <span class="muted small"> · {{ component.footprint || '无封装' }} · 库存 {{ fmtNum(component.qty) }}</span>
+          <span class="bind-main">
+            <b>{{ entry.component.name }}</b>
+            <span class="muted small">
+              · {{ entry.component.footprint || '无封装' }} · {{ entry.component.category }} · 库存
+              {{ fmtNum(entry.component.qty) }}
+            </span>
+          </span>
+          <span v-if="entry.tags.length" class="bind-tags">
+            <span
+              v-for="tag in entry.tags"
+              :key="tag"
+              class="tag"
+              :class="tag === '同名' || tag === '别名' || tag === '同值' ? 'green' : tag === '同封装' || tag === '同尺寸' ? 'blue' : 'gray'"
+            >
+              {{ tag }}
+            </span>
+          </span>
         </button>
         <div v-if="!bindList.length" class="empty" style="padding: 18px">无匹配元件</div>
       </div>
