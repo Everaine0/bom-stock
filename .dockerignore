@@ -1,9 +1,13 @@
-data
-__pycache__
-*.pyc
-*.pyo
 .git
 .gitignore
+data
+docs
 *.db
+*.db-shm
+*.db-wal
+*.tar
+bom-stock
+web/node_modules
+web/.vite
 Dockerfile
 docker-compose.yml

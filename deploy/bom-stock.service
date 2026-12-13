@@ -1,0 +1,16 @@
+[Unit]
+Description=bom-stock (元器件库存与立创 BOM 管理工具)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/srv/stacks/bomstock
+Environment=DATA_DIR=/srv/stacks/bomstock/data
+Environment=LISTEN_ADDR=10.99.99.2:9402
+ExecStart=/srv/stacks/bomstock/bin/bom-stock
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

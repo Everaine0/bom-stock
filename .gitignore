@@ -1,8 +1,12 @@
-__pycache__/
-*.pyc
 data/
 *.db
+*.db-shm
+*.db-wal
 *.bak
 *.tar
 .env
 certs/
+/bom-stock
+/dist/
+web/node_modules/
+web/.vite/

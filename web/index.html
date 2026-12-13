@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>元件仓 · 元器件库存 &amp; BOM 管理</title>
+    <script>
+      ;(function () {
+        var m = location.search.match(/[?&]theme=(light|dark)/)
+        var t = m ? m[1] : null
+        if (t !== 'light' && t !== 'dark') t = localStorage.getItem('bom-theme')
+        if (t !== 'light' && t !== 'dark') {
+          t =
+            window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+              ? 'light'
+              : 'dark'
+        }
+        document.documentElement.setAttribute('data-theme', t)
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
