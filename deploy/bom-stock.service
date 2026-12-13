@@ -5,6 +5,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+User=bom-stock
+Group=bom-stock
 WorkingDirectory=/opt/bom-stock
 Environment=DATA_DIR=/opt/bom-stock/data
 Environment=LISTEN_ADDR=:8080
