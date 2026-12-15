@@ -153,19 +153,20 @@ type ComponentBrief struct {
 
 // ProjectItem is a BOM line with computed requirement/shortage.
 type ProjectItem struct {
-	ID            int64           `json:"id"`
-	ComponentID   *int64          `json:"component_id"`
-	Name          string          `json:"name"`
-	Footprint     string          `json:"footprint"`
-	Designator    string          `json:"designator"`
-	QtyPerBoard   int             `json:"qty_per_board"`
-	Needed        int             `json:"needed"`
-	Occupied      int             `json:"occupied"`
-	Bought        int             `json:"bought"`
-	BoughtCost    float64         `json:"bought_cost"`
-	AllocatedCost float64         `json:"allocated_cost"`
-	Shortage      int             `json:"shortage"`
-	Component     *ComponentBrief `json:"component"`
+	ID                int64           `json:"id"`
+	ComponentID       *int64          `json:"component_id"`
+	Name              string          `json:"name"`
+	Footprint         string          `json:"footprint"`
+	Designator        string          `json:"designator"`
+	QtyPerBoard       int             `json:"qty_per_board"`
+	Needed            int             `json:"needed"`
+	Occupied          int             `json:"occupied"`
+	EstimatedOccupied int             `json:"estimated_occupied"`
+	Bought            int             `json:"bought"`
+	BoughtCost        float64         `json:"bought_cost"`
+	AllocatedCost     float64         `json:"allocated_cost"`
+	Shortage          int             `json:"shortage"`
+	Component         *ComponentBrief `json:"component"`
 }
 
 // ProjectPurchase is a PCB/stencil purchase row.

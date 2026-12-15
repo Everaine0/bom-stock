@@ -96,6 +96,7 @@ export interface ProjectItem {
   qty_per_board: number
   needed: number
   occupied: number
+  estimated_occupied: number
   bought: number
   bought_cost: number
   allocated_cost: number

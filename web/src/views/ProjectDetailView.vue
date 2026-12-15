@@ -551,8 +551,8 @@ onMounted(() => load())
               <thead>
                 <tr>
                   <th>#</th><th>元件 / 封装</th><th>位号</th><th class="num">单板量</th>
-                  <th class="num">需求量</th><th class="num">已占用</th><th class="num">已购买</th>
-                  <th class="num">缺件</th><th class="num">归属成本</th><th>库存匹配</th><th>操作</th>
+                  <th class="num">需求量</th><th class="num">{{ isDraft ? '预计占用' : '已占用' }}</th><th class="num">已购买</th>
+                  <th class="num">{{ isDraft ? '预计缺件' : '缺件' }}</th><th class="num">归属成本</th><th>库存匹配</th><th>操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -568,7 +568,7 @@ onMounted(() => load())
                     <b>{{ fmtNum(item.needed) }}</b>
                     <span class="sub">×{{ fmtNum(project.board_count) }} (+{{ project.loss_ratio_effective }}%)</span>
                   </td>
-                  <td class="num">{{ fmtNum(item.occupied) }}</td>
+                  <td class="num">{{ fmtNum(isDraft ? item.estimated_occupied : item.occupied) }}</td>
                   <td class="num">{{ fmtNum(item.bought) }}</td>
                   <td class="num">
                     <b v-if="item.shortage > 0" class="warn-text">{{ fmtNum(item.shortage) }}</b>
@@ -622,8 +622,8 @@ onMounted(() => load())
                 <span v-else class="tag red">未匹配</span>
               </div>
               <div class="m-row"><span class="m-label">单板量 / 需求量</span><span class="m-value">{{ fmtNum(item.qty_per_board) }} / {{ fmtNum(item.needed) }}（×{{ fmtNum(project.board_count) }} +{{ project.loss_ratio_effective }}%）</span></div>
-              <div class="m-row"><span class="m-label">已占用 / 已购买</span><span class="m-value">{{ fmtNum(item.occupied) }} / {{ fmtNum(item.bought) }}</span></div>
-              <div class="m-row"><span class="m-label">缺件</span><span class="m-value" :class="item.shortage > 0 ? 'warn-text' : ''">{{ fmtNum(item.shortage) }}</span></div>
+              <div class="m-row"><span class="m-label">{{ isDraft ? '预计占用 / 已购买' : '已占用 / 已购买' }}</span><span class="m-value">{{ fmtNum(isDraft ? item.estimated_occupied : item.occupied) }} / {{ fmtNum(item.bought) }}</span></div>
+              <div class="m-row"><span class="m-label">{{ isDraft ? '预计缺件' : '缺件' }}</span><span class="m-value" :class="item.shortage > 0 ? 'warn-text' : ''">{{ fmtNum(item.shortage) }}</span></div>
               <div class="m-row"><span class="m-label">归属成本</span><span class="m-value">{{ fmtMoney(item.allocated_cost) }}</span></div>
               <div class="m-row">
                 <span class="m-label">库存匹配</span>
@@ -656,7 +656,8 @@ onMounted(() => load())
             </div>
           </div>
           <div class="bar mt12">
-            <span class="muted small">缺件合计：<b class="warn-text">{{ fmtNum(detail.shortage_total) }}</b> 件</span>
+            <span class="muted small">{{ isDraft ? '预计缺件合计：' : '缺件合计：' }}<b :class="detail.shortage_total > 0 ? 'warn-text' : ''">{{ fmtNum(detail.shortage_total) }}</b> 件</span>
+            <span v-if="isDraft" class="muted small">按当前实时库存试算，确认项目后实际扣减库存</span>
           </div>
         </template>
       </div>
