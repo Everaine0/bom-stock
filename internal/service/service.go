@@ -807,6 +807,7 @@ func (s *Service) GetProjectDetail(ctx context.Context, id int64) (*ProjectDetai
 		return nil, err
 	}
 	items := []ProjectItem{}
+	draftRemaining := map[int64]int{}
 	costComponents := 0.0
 	costBought := 0.0
 	shortageTotal := 0
@@ -829,7 +830,24 @@ func (s *Service) GetProjectDetail(ctx context.Context, id int64) (*ProjectDetai
 		if it.Needed == 0 {
 			it.Needed = computeNeeded(it.QtyPerBoard, project.BoardCount, loss)
 		}
-		it.Shortage = maxInt(0, it.Needed-it.Occupied)
+		if project.Status == "draft" {
+			if cID.Valid {
+				avail, ok := draftRemaining[cID.Int64]
+				if !ok {
+					avail = maxInt(0, int(cQty.Int64))
+				}
+				est := min(avail, it.Needed)
+				draftRemaining[cID.Int64] = avail - est
+				it.EstimatedOccupied = est
+				it.Shortage = maxInt(0, it.Needed-est)
+			} else {
+				it.EstimatedOccupied = 0
+				it.Shortage = it.Needed
+			}
+		} else {
+			it.EstimatedOccupied = it.Occupied
+			it.Shortage = maxInt(0, it.Needed-it.Occupied)
+		}
 		shortageTotal += it.Shortage
 		costComponents += it.AllocatedCost
 		costBought += it.BoughtCost

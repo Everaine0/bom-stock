@@ -493,3 +493,93 @@ func TestPartialPurchaseShortageIsNotDoubleSubtracted(t *testing.T) {
 		t.Fatalf("component = qty %d price %v, want 3/2", comp.Qty, comp.UnitPrice)
 	}
 }
+
+func TestDraftProjectEstimatedShortagePreview(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	compSup := mustCreateComponent(t, svc, "AlphaSup", "FP-A", "其他", 0.5)
+	compPart := mustCreateComponent(t, svc, "BetaPart", "FP-B", "其他", 0.25)
+	compShare := mustCreateComponent(t, svc, "GammaShare", "FP-G", "其他", 1.0)
+	compZero := mustCreateComponent(t, svc, "ZetaZero", "FP-Z", "其他", 0.1)
+	for id, qty := range map[int64]int{compSup: 91, compPart: 4, compShare: 10} {
+		if _, err := svc.AdjustStock(ctx, id, qty, "initial"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	zero := 0.0
+	pid := mustCreateProject(t, svc, "draft-preview", 1, &zero, 0)
+	bomCSV := "Name,Designator,Footprint,Quantity\n" +
+		"AlphaSup,DS1,FP-A,6\n" +
+		"BetaPart,DP1,FP-B,10\n" +
+		"GammaShare,DG1,FP-G,6\n" +
+		"GammaShare,DG2,FP-G,6\n" +
+		"OmegaUnbound,DU1,UNBOUND-FP,5\n"
+	upload := mustUpload(t, svc, pid, bomCSV)
+	if upload.Matched != 4 || upload.Total != 5 {
+		t.Fatalf("upload = %+v, want matched 4 total 5", upload)
+	}
+
+	detail := mustDetail(t, svc, pid)
+	checks := []struct {
+		designator        string
+		occupied          int
+		estimatedOccupied int
+		shortage          int
+	}{
+		{"DS1", 0, 6, 0},
+		{"DP1", 0, 4, 6},
+		{"DG1", 0, 6, 0},
+		{"DG2", 0, 4, 2},
+		{"DU1", 0, 0, 5},
+	}
+	preview := map[string]ProjectItem{}
+	for _, want := range checks {
+		it := findItem(t, detail, want.designator)
+		if it.Occupied != want.occupied || it.EstimatedOccupied != want.estimatedOccupied || it.Shortage != want.shortage {
+			t.Fatalf("draft item %s = occupied %d est %d shortage %d, want %d/%d/%d",
+				want.designator, it.Occupied, it.EstimatedOccupied, it.Shortage,
+				want.occupied, want.estimatedOccupied, want.shortage)
+		}
+		if it.AllocatedCost != 0 {
+			t.Fatalf("draft item %s allocated_cost = %v, want 0", want.designator, it.AllocatedCost)
+		}
+		preview[want.designator] = *it
+	}
+	if detail.ShortageTotal != 13 {
+		t.Fatalf("draft shortage_total = %d, want 13", detail.ShortageTotal)
+	}
+	if detail.CostComponents != 0 {
+		t.Fatalf("draft cost_components = %v, want 0", detail.CostComponents)
+	}
+
+	shortages, err := svc.ListShortages(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(shortages) != 0 {
+		t.Fatalf("ListShortages returned %d rows for draft project, want 0", len(shortages))
+	}
+
+	unbound := findItem(t, detail, "DU1")
+	if err := svc.BindItem(ctx, pid, unbound.ID, compZero); err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := svc.ConfirmProject(ctx, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range checks {
+		it := findItem(t, confirmed, want.designator)
+		before := preview[want.designator]
+		if it.Occupied != before.EstimatedOccupied || it.Shortage != before.Shortage {
+			t.Fatalf("confirmed item %s occupied/shortage = %d/%d, want draft preview %d/%d",
+				want.designator, it.Occupied, it.Shortage, before.EstimatedOccupied, before.Shortage)
+		}
+		if it.EstimatedOccupied != it.Occupied {
+			t.Fatalf("confirmed item %s estimated_occupied = %d, want occupied %d",
+				want.designator, it.EstimatedOccupied, it.Occupied)
+		}
+	}
+}
