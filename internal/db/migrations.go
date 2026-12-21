@@ -21,7 +21,8 @@ const createComponents = `CREATE TABLE IF NOT EXISTS components(
   unit_price REAL NOT NULL DEFAULT 0,
   note       TEXT NOT NULL DEFAULT '',
   location   TEXT NOT NULL DEFAULT '',
-  threshold  REAL
+  threshold  REAL,
+  no_loss    INTEGER NOT NULL DEFAULT 0
 )`
 
 const createStockLogs = `CREATE TABLE IF NOT EXISTS stock_logs(
@@ -65,7 +66,8 @@ const createProjectItems = `CREATE TABLE IF NOT EXISTS project_items(
   occupied       INTEGER NOT NULL DEFAULT 0,
   bought         INTEGER NOT NULL DEFAULT 0,
   bought_cost    REAL NOT NULL DEFAULT 0,
-  allocated_cost REAL NOT NULL DEFAULT 0
+  allocated_cost REAL NOT NULL DEFAULT 0,
+  no_loss        INTEGER
 )`
 
 const createProjectPurchases = `CREATE TABLE IF NOT EXISTS project_purchases(
@@ -101,7 +103,17 @@ func (d *DB) Migrate(ctx context.Context) error {
 		return nil
 	}
 	return d.Tx(ctx, func(tx *sql.Tx) error {
-		return migrateV1(ctx, tx)
+		if version < 1 {
+			if err := migrateV1(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if version < 2 {
+			if err := migrateV2(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -149,6 +161,32 @@ func migrateV1(ctx context.Context, tx *sql.Tx) error {
 		return fmt.Errorf("insert default setting: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 1`); err != nil {
+		return fmt.Errorf("set user_version: %w", err)
+	}
+	return nil
+}
+
+func migrateV2(ctx context.Context, tx *sql.Tx) error {
+	columns := []struct {
+		table  string
+		column string
+		ddl    string
+	}{
+		{"components", "no_loss", `ALTER TABLE components ADD COLUMN no_loss INTEGER NOT NULL DEFAULT 0`},
+		{"project_items", "no_loss", `ALTER TABLE project_items ADD COLUMN no_loss INTEGER`},
+	}
+	for _, c := range columns {
+		exists, err := hasColumn(ctx, tx, c.table, c.column)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := tx.ExecContext(ctx, c.ddl); err != nil {
+				return fmt.Errorf("add %s.%s: %w", c.table, c.column, err)
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 2`); err != nil {
 		return fmt.Errorf("set user_version: %w", err)
 	}
 	return nil

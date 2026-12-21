@@ -242,7 +242,7 @@ func (s *Service) UpdateSettings(ctx context.Context, in SettingsInput) error {
 func scanComponentRow(scanner interface{ Scan(...any) error }) (db.Component, error) {
 	var c db.Component
 	var threshold sql.NullFloat64
-	err := scanner.Scan(&c.ID, &c.Name, &c.Footprint, &c.Category, &c.Aliases, &c.Qty, &c.UnitPrice, &c.Note, &c.Location, &threshold)
+	err := scanner.Scan(&c.ID, &c.Name, &c.Footprint, &c.Category, &c.Aliases, &c.Qty, &c.UnitPrice, &c.Note, &c.Location, &threshold, &c.NoLoss)
 	if threshold.Valid {
 		v := threshold.Float64
 		c.Threshold = &v
@@ -270,12 +270,13 @@ func (s *Service) toComponent(c db.Component) Component {
 		Note:      c.Note,
 		Location:  c.Location,
 		Threshold: c.Threshold,
+		NoLoss:    c.NoLoss.Int() != 0,
 	}
 }
 
 // ListComponents returns components sorted by name, optionally filtered.
 func (s *Service) ListComponents(ctx context.Context, query, category string) ([]Component, error) {
-	sqlText := `SELECT id, name, footprint, category, aliases, qty, unit_price, note, location, threshold FROM components`
+	sqlText := `SELECT id, name, footprint, category, aliases, qty, unit_price, note, location, threshold, no_loss FROM components`
 	var where []string
 	var args []any
 	if q := strings.TrimSpace(query); q != "" {
@@ -382,9 +383,9 @@ func (s *Service) CreateComponent(ctx context.Context, in ComponentInput) (int64
 	if dup > 0 {
 		return 0, conflict("已存在相同名称+封装的元件（注意不区分大小写）")
 	}
-	res, err := s.sql.ExecContext(ctx, `INSERT INTO components(name, footprint, category, aliases, qty, unit_price, note, location, threshold)
-		VALUES(?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-		in.Name, in.Footprint, in.Category, marshalAliases(in.Aliases), in.UnitPrice, in.Note, in.Location, in.Threshold)
+	res, err := s.sql.ExecContext(ctx, `INSERT INTO components(name, footprint, category, aliases, qty, unit_price, note, location, threshold, no_loss)
+		VALUES(?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+		in.Name, in.Footprint, in.Category, marshalAliases(in.Aliases), in.UnitPrice, in.Note, in.Location, in.Threshold, boolInt(in.NoLoss))
 	if err != nil {
 		return 0, err
 	}
@@ -410,8 +411,8 @@ func (s *Service) UpdateComponent(ctx context.Context, id int64, in ComponentInp
 	if dup > 0 {
 		return conflict("存在相同名称+封装的其它元件")
 	}
-	_, err = s.sql.ExecContext(ctx, `UPDATE components SET name=?, footprint=?, category=?, aliases=?, unit_price=?, note=?, location=?, threshold=? WHERE id=?`,
-		in.Name, in.Footprint, in.Category, marshalAliases(in.Aliases), in.UnitPrice, in.Note, in.Location, in.Threshold, id)
+	_, err = s.sql.ExecContext(ctx, `UPDATE components SET name=?, footprint=?, category=?, aliases=?, unit_price=?, note=?, location=?, threshold=?, no_loss=? WHERE id=?`,
+		in.Name, in.Footprint, in.Category, marshalAliases(in.Aliases), in.UnitPrice, in.Note, in.Location, in.Threshold, boolInt(in.NoLoss), id)
 	return err
 }
 
@@ -610,6 +611,16 @@ func effectiveLoss(p *db.Project, defaultLoss float64) float64 {
 	return defaultLoss
 }
 
+func effectiveItemNoLoss(itemNoLoss, compNoLoss sql.NullInt64) bool {
+	if itemNoLoss.Valid {
+		return itemNoLoss.Int64 != 0
+	}
+	if compNoLoss.Valid {
+		return compNoLoss.Int64 != 0
+	}
+	return false
+}
+
 // ListProjects returns all projects with aggregated costs in one query.
 func (s *Service) ListProjects(ctx context.Context) ([]Project, error) {
 	sd, err := loadSettingsData(ctx, s.sql)
@@ -799,8 +810,8 @@ func (s *Service) GetProjectDetail(ctx context.Context, id int64) (*ProjectDetai
 	project := toProject(*p, loss)
 
 	rows, err := s.sql.QueryContext(ctx, `SELECT it.id, it.component_id, it.name, it.footprint, it.designator,
-		it.qty_per_board, it.total_needed, it.occupied, it.bought, it.bought_cost, it.allocated_cost,
-		c.id, c.name, c.footprint, c.qty, c.unit_price
+		it.qty_per_board, it.total_needed, it.occupied, it.bought, it.bought_cost, it.allocated_cost, it.no_loss,
+		c.id, c.name, c.footprint, c.qty, c.unit_price, c.no_loss
 		FROM project_items it LEFT JOIN components c ON c.id = it.component_id
 		WHERE it.project_id=? ORDER BY it.id`, id)
 	if err != nil {
@@ -817,9 +828,10 @@ func (s *Service) GetProjectDetail(ctx context.Context, id int64) (*ProjectDetai
 		var cName, cFoot sql.NullString
 		var cQty sql.NullInt64
 		var cPrice sql.NullFloat64
+		var itemNoLoss, compNoLoss sql.NullInt64
 		if err := rows.Scan(&it.ID, &componentID, &it.Name, &it.Footprint, &it.Designator,
-			&it.QtyPerBoard, &it.Needed, &it.Occupied, &it.Bought, &it.BoughtCost, &it.AllocatedCost,
-			&cID, &cName, &cFoot, &cQty, &cPrice); err != nil {
+			&it.QtyPerBoard, &it.Needed, &it.Occupied, &it.Bought, &it.BoughtCost, &it.AllocatedCost, &itemNoLoss,
+			&cID, &cName, &cFoot, &cQty, &cPrice, &compNoLoss); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -827,8 +839,23 @@ func (s *Service) GetProjectDetail(ctx context.Context, id int64) (*ProjectDetai
 			v := componentID.Int64
 			it.ComponentID = &v
 		}
-		if it.Needed == 0 {
-			it.Needed = computeNeeded(it.QtyPerBoard, project.BoardCount, loss)
+		it.InferredCategory = matching.InferCategory(it.Name, it.Designator)
+		if project.Status == "draft" {
+			it.NoLoss = effectiveItemNoLoss(itemNoLoss, compNoLoss)
+			itemLoss := loss
+			if it.NoLoss {
+				itemLoss = 0
+			}
+			it.Needed = computeNeeded(it.QtyPerBoard, project.BoardCount, itemLoss)
+		} else {
+			it.NoLoss = itemNoLoss.Valid && itemNoLoss.Int64 != 0
+			if it.Needed == 0 {
+				itemLoss := loss
+				if it.NoLoss {
+					itemLoss = 0
+				}
+				it.Needed = computeNeeded(it.QtyPerBoard, project.BoardCount, itemLoss)
+			}
 		}
 		if project.Status == "draft" {
 			if cID.Valid {
@@ -852,7 +879,7 @@ func (s *Service) GetProjectDetail(ctx context.Context, id int64) (*ProjectDetai
 		costComponents += it.AllocatedCost
 		costBought += it.BoughtCost
 		if cID.Valid {
-			it.Component = &ComponentBrief{ID: cID.Int64, Name: cName.String, Footprint: cFoot.String, Qty: int(cQty.Int64), UnitPrice: cPrice.Float64}
+			it.Component = &ComponentBrief{ID: cID.Int64, Name: cName.String, Footprint: cFoot.String, Qty: int(cQty.Int64), UnitPrice: cPrice.Float64, NoLoss: compNoLoss.Valid && compNoLoss.Int64 != 0}
 		}
 		items = append(items, it)
 	}
@@ -1182,6 +1209,80 @@ func createComponentTx(ctx context.Context, tx *sql.Tx, sd *settingsData, used m
 	return id, category, location, err
 }
 
+// SetItemLoss sets or clears a draft BOM item's no_loss override.
+func (s *Service) SetItemLoss(ctx context.Context, pid, iid int64, noLoss *bool) (*ProjectDetail, error) {
+	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		p, err := s.loadProject(ctx, tx, pid)
+		if err != nil {
+			return err
+		}
+		if err := requireDraft(p); err != nil {
+			return err
+		}
+		if _, err := loadItem(ctx, tx, pid, iid); err != nil {
+			return err
+		}
+		if noLoss == nil {
+			_, err = tx.ExecContext(ctx, `UPDATE project_items SET no_loss=NULL WHERE id=?`, iid)
+		} else {
+			_, err = tx.ExecContext(ctx, `UPDATE project_items SET no_loss=? WHERE id=?`, boolInt(*noLoss), iid)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetProjectDetail(ctx, pid)
+}
+
+// CreateComponentForItem creates a component from explicit input and binds it to a draft BOM item.
+func (s *Service) CreateComponentForItem(ctx context.Context, pid, iid int64, in ComponentInput) (*CreatedComponentResult, error) {
+	out := &CreatedComponentResult{}
+	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		p, err := s.loadProject(ctx, tx, pid)
+		if err != nil {
+			return err
+		}
+		if err := requireDraft(p); err != nil {
+			return err
+		}
+		if _, err := loadItem(ctx, tx, pid, iid); err != nil {
+			return err
+		}
+		if err := validateComponentInput(&in); err != nil {
+			return err
+		}
+		dup, err := s.findDuplicate(ctx, tx, in.Name, in.Footprint, 0)
+		if err != nil {
+			return err
+		}
+		if dup > 0 {
+			return conflict("已存在相同名称+封装的元件（注意不区分大小写）")
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO components(name, footprint, category, aliases, qty, unit_price, note, location, threshold, no_loss)
+			VALUES(?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+			in.Name, in.Footprint, in.Category, marshalAliases(in.Aliases), in.UnitPrice, in.Note, in.Location, in.Threshold, boolInt(in.NoLoss))
+		if err != nil {
+			return err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE project_items SET component_id=?, no_loss=NULL WHERE id=?`, id, iid); err != nil {
+			return err
+		}
+		out.ComponentID = id
+		out.Category = in.Category
+		out.Location = in.Location
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // NewComponentFromItem creates (or reuses) a component for one BOM line.
 func (s *Service) NewComponentFromItem(ctx context.Context, pid, iid int64) (*CreatedComponentResult, error) {
 	out := &CreatedComponentResult{}
@@ -1403,7 +1504,7 @@ func (s *Service) ConfirmProject(ctx context.Context, pid int64) (*ProjectDetail
 			return err
 		}
 		loss := effectiveLoss(p, sd.loss)
-		rows, err := tx.QueryContext(ctx, `SELECT id, component_id, name, qty_per_board FROM project_items WHERE project_id=? ORDER BY id`, pid)
+		rows, err := tx.QueryContext(ctx, `SELECT id, component_id, name, qty_per_board, no_loss FROM project_items WHERE project_id=? ORDER BY id`, pid)
 		if err != nil {
 			return err
 		}
@@ -1412,11 +1513,12 @@ func (s *Service) ConfirmProject(ctx context.Context, pid int64) (*ProjectDetail
 			componentID sql.NullInt64
 			name        string
 			qtyPerBoard int
+			noLoss      sql.NullInt64
 		}
 		var items []pending
 		for rows.Next() {
 			var it pending
-			if err := rows.Scan(&it.id, &it.componentID, &it.name, &it.qtyPerBoard); err != nil {
+			if err := rows.Scan(&it.id, &it.componentID, &it.name, &it.qtyPerBoard, &it.noLoss); err != nil {
 				rows.Close()
 				return err
 			}
@@ -1436,22 +1538,28 @@ func (s *Service) ConfirmProject(ctx context.Context, pid int64) (*ProjectDetail
 			}
 		}
 		for _, it := range items {
-			need := computeNeeded(it.qtyPerBoard, p.BoardCount, loss)
 			var qty int
 			var price float64
-			if err := tx.QueryRowContext(ctx, `SELECT qty, unit_price FROM components WHERE id=?`, it.componentID.Int64).Scan(&qty, &price); err != nil {
+			var compNoLoss sql.NullInt64
+			if err := tx.QueryRowContext(ctx, `SELECT qty, unit_price, no_loss FROM components WHERE id=?`, it.componentID.Int64).Scan(&qty, &price, &compNoLoss); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					return badRequest(fmt.Sprintf("元件已删除：%s", it.name))
 				}
 				return err
 			}
+			noLoss := effectiveItemNoLoss(it.noLoss, compNoLoss)
+			itemLoss := loss
+			if noLoss {
+				itemLoss = 0
+			}
+			need := computeNeeded(it.qtyPerBoard, p.BoardCount, itemLoss)
 			take := min(qty, need)
 			if _, err := tx.ExecContext(ctx, `UPDATE components SET qty = qty - ? WHERE id=?`, take, it.componentID.Int64); err != nil {
 				return err
 			}
 			allocated := round4(float64(take) * price)
-			if _, err := tx.ExecContext(ctx, `UPDATE project_items SET total_needed=?, occupied=?, allocated_cost=? WHERE id=?`,
-				need, take, allocated, it.id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE project_items SET total_needed=?, occupied=?, allocated_cost=?, no_loss=? WHERE id=?`,
+				need, take, allocated, boolInt(noLoss), it.id); err != nil {
 				return err
 			}
 			if take > 0 {
@@ -1687,7 +1795,7 @@ func (s *Service) CloneProject(ctx context.Context, pid int64, in CloneInput) (i
 		if err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT component_id, name, footprint, designator, qty_per_board
+		rows, err := tx.QueryContext(ctx, `SELECT component_id, name, footprint, designator, qty_per_board, no_loss
 			FROM project_items WHERE project_id=? ORDER BY id`, pid)
 		if err != nil {
 			return err
@@ -1698,11 +1806,12 @@ func (s *Service) CloneProject(ctx context.Context, pid int64, in CloneInput) (i
 			footprint   string
 			designator  string
 			qtyPerBoard int
+			noLoss      sql.NullInt64
 		}
 		var items []copyItem
 		for rows.Next() {
 			var it copyItem
-			if err := rows.Scan(&it.componentID, &it.name, &it.footprint, &it.designator, &it.qtyPerBoard); err != nil {
+			if err := rows.Scan(&it.componentID, &it.name, &it.footprint, &it.designator, &it.qtyPerBoard, &it.noLoss); err != nil {
 				rows.Close()
 				return err
 			}
@@ -1718,8 +1827,12 @@ func (s *Service) CloneProject(ctx context.Context, pid int64, in CloneInput) (i
 			if it.componentID.Valid && componentIDs[it.componentID.Int64] {
 				component = it.componentID.Int64
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO project_items(project_id, component_id, name, footprint, designator, qty_per_board)
-				VALUES(?, ?, ?, ?, ?, ?)`, newID, component, it.name, it.footprint, it.designator, it.qtyPerBoard); err != nil {
+			var noLoss any
+			if it.noLoss.Valid {
+				noLoss = it.noLoss.Int64
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO project_items(project_id, component_id, name, footprint, designator, qty_per_board, no_loss)
+				VALUES(?, ?, ?, ?, ?, ?, ?)`, newID, component, it.name, it.footprint, it.designator, it.qtyPerBoard, noLoss); err != nil {
 				return err
 			}
 		}

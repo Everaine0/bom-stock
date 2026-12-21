@@ -3,19 +3,22 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, errorMessage } from '../api'
 import AppModal from '../components/AppModal.vue'
+import ComponentModal from '../components/ComponentModal.vue'
+import type { ComponentPrefill } from '../components/ComponentModal.vue'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import type {
   BOMResult,
   CloneInput,
   Component,
+  ComponentInput,
   CreatedComponentResult,
-  MissingResult,
   Project,
   ProjectDetail,
   ProjectInput,
   ProjectItem,
   RematchResult,
+  Settings,
 } from '../types'
 import {
   fmtDate,
@@ -35,6 +38,7 @@ const { confirmDialog } = useConfirm()
 
 const detail = ref<ProjectDetail | null>(null)
 const components = ref<Component[]>([])
+const settings = ref<Settings | null>(null)
 const loading = ref(true)
 const error = ref('')
 const busy = ref(false)
@@ -50,6 +54,13 @@ const isDone = computed(() => project.value?.status === 'completed')
 const unboundCount = computed(
   () => detail.value?.items.filter((item) => item.component_id === null).length ?? 0,
 )
+const componentCategories = computed(() => {
+  const base = settings.value?.categories ? [...settings.value.categories] : []
+  for (const component of components.value) {
+    if (!base.includes(component.category)) base.push(component.category)
+  }
+  return base
+})
 const profit = computed(() => {
   if (!detail.value || detail.value.project.revenue === null) return null
   return detail.value.project.revenue - detail.value.cost_total
@@ -64,12 +75,14 @@ async function load(showLoading = true): Promise<void> {
   if (showLoading) loading.value = true
   error.value = ''
   try {
-    const [projectDetail, componentList] = await Promise.all([
+    const [projectDetail, componentList, loadedSettings] = await Promise.all([
       api.get<ProjectDetail>(`/projects/${projectId.value}`),
       api.get<Component[]>('/components'),
+      api.get<Settings>('/settings'),
     ])
     detail.value = projectDetail
     components.value = componentList
+    settings.value = loadedSettings
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -141,34 +154,52 @@ async function rematch(): Promise<void> {
   }
 }
 
-async function createMissing(): Promise<void> {
-  if (busy.value) return
-  const ok = await confirmDialog(
-    `将为 ${unboundCount.value} 行未匹配元件自动创建元件并绑定，确定继续？`,
-    '一键建新元件',
+const newCompOpen = ref(false)
+const newCompTarget = ref<ProjectItem | null>(null)
+const newCompPrefill = computed<ComponentPrefill | null>(() => {
+  const item = newCompTarget.value
+  if (!item) return null
+  return {
+    name: item.name,
+    footprint: item.footprint,
+    category: item.inferred_category || '其他',
+    note: '',
+    no_loss: item.no_loss,
+  }
+})
+
+function openNewComponent(item: ProjectItem): void {
+  newCompTarget.value = item
+  newCompOpen.value = true
+}
+
+async function saveNewComponent(payload: ComponentInput): Promise<void> {
+  const target = newCompTarget.value
+  if (!target) return
+  const result = await api.post<CreatedComponentResult>(
+    `/projects/${projectId.value}/items/${target.id}/newcomponent`,
+    payload,
   )
-  if (!ok) return
-  busy.value = true
+  toast(result.location ? `已创建元件并绑定（位置 ${result.location}）` : '已创建元件并绑定')
+  await refreshPreservingScroll()
+}
+
+const togglingLossId = ref<number | null>(null)
+
+async function toggleItemLoss(item: ProjectItem): Promise<void> {
+  if (!isDraft.value || togglingLossId.value !== null) return
+  togglingLossId.value = item.id
   try {
-    const result = await api.post<MissingResult>(`/projects/${projectId.value}/items/create-missing`)
-    toast(`新建 ${result.created} 种元件，绑定 ${result.bound} 行`)
-    await refreshPreservingScroll()
+    const result = await api.post<ProjectDetail>(
+      `/projects/${projectId.value}/items/${item.id}/loss`,
+      { no_loss: !item.no_loss },
+    )
+    applyDetail(result)
+    toast(item.no_loss ? '已恢复计入损耗' : '已设为免损耗')
   } catch (err) {
     toast(errorMessage(err), 'err')
   } finally {
-    busy.value = false
-  }
-}
-
-async function newComponent(item: ProjectItem): Promise<void> {
-  try {
-    const result = await api.post<CreatedComponentResult>(
-      `/projects/${projectId.value}/items/${item.id}/newcomponent`,
-    )
-    toast(result.location ? `已创建元件并绑定（位置 ${result.location}）` : '已绑定已有元件')
-    await refreshPreservingScroll()
-  } catch (err) {
-    toast(errorMessage(err), 'err')
+    togglingLossId.value = null
   }
 }
 
@@ -537,9 +568,6 @@ onMounted(() => load())
         <div v-if="isDraft && detail.items.length && unboundCount > 0" class="bar" style="margin-bottom: 12px">
           <span class="tag red">{{ unboundCount }} 行未匹配</span>
           <button class="btn sm" type="button" :disabled="busy" @click="rematch">重新匹配</button>
-          <button class="btn sm" type="button" :disabled="busy" @click="createMissing">
-            一键建新元件 ({{ unboundCount }})
-          </button>
         </div>
 
         <div v-if="!detail.items.length" class="empty">
@@ -566,7 +594,20 @@ onMounted(() => load())
                   <td class="num">{{ fmtNum(item.qty_per_board) }}</td>
                   <td class="num">
                     <b>{{ fmtNum(item.needed) }}</b>
-                    <span class="sub">×{{ fmtNum(project.board_count) }} (+{{ project.loss_ratio_effective }}%)</span>
+                    <span v-if="isDraft" class="sub">
+                      ×{{ fmtNum(project.board_count) }}
+                      <button
+                        type="button"
+                        class="loss-toggle"
+                        :class="{ exempt: item.no_loss }"
+                        :disabled="togglingLossId === item.id"
+                        :title="item.no_loss ? '当前免损耗，点击改为计入项目损耗' : '当前计入项目损耗，点击改为免损耗'"
+                        @click="toggleItemLoss(item)"
+                      >
+                        {{ item.no_loss ? '免损耗' : `+${project.loss_ratio_effective}%` }}
+                      </button>
+                    </span>
+                    <span v-else class="sub">×{{ fmtNum(project.board_count) }} ({{ item.no_loss ? '免损耗' : `+${project.loss_ratio_effective}%` }})</span>
                   </td>
                   <td class="num">{{ fmtNum(isDraft ? item.estimated_occupied : item.occupied) }}</td>
                   <td class="num">{{ fmtNum(item.bought) }}</td>
@@ -586,7 +627,7 @@ onMounted(() => load())
                     <div v-if="isDraft" class="bar" style="flex-wrap: nowrap">
                       <template v-if="item.component_id === null">
                         <button class="btn sm" type="button" @click="openBind(item)">绑定</button>
-                        <button class="btn sm" type="button" @click="newComponent(item)">建新元件</button>
+                        <button class="btn sm" type="button" @click="openNewComponent(item)">建新元件</button>
                       </template>
                       <template v-else>
                         <button class="btn sm ghost" type="button" @click="openBind(item)">改绑</button>
@@ -621,7 +662,26 @@ onMounted(() => load())
                 <span v-if="item.component" class="tag green">已匹配</span>
                 <span v-else class="tag red">未匹配</span>
               </div>
-              <div class="m-row"><span class="m-label">单板量 / 需求量</span><span class="m-value">{{ fmtNum(item.qty_per_board) }} / {{ fmtNum(item.needed) }}（×{{ fmtNum(project.board_count) }} +{{ project.loss_ratio_effective }}%）</span></div>
+              <div class="m-row">
+                <span class="m-label">单板量 / 需求量</span>
+                <span class="m-value">
+                  {{ fmtNum(item.qty_per_board) }} / {{ fmtNum(item.needed) }}
+                  <template v-if="isDraft">
+                    ×{{ fmtNum(project.board_count) }}
+                    <button
+                      type="button"
+                      class="loss-toggle"
+                      :class="{ exempt: item.no_loss }"
+                      :disabled="togglingLossId === item.id"
+                      :title="item.no_loss ? '当前免损耗，点击改为计入项目损耗' : '当前计入项目损耗，点击改为免损耗'"
+                      @click="toggleItemLoss(item)"
+                    >
+                      {{ item.no_loss ? '免损耗' : `+${project.loss_ratio_effective}%` }}
+                    </button>
+                  </template>
+                  <template v-else>（×{{ fmtNum(project.board_count) }} {{ item.no_loss ? '免损耗' : `+${project.loss_ratio_effective}%` }}）</template>
+                </span>
+              </div>
               <div class="m-row"><span class="m-label">{{ isDraft ? '预计占用 / 已购买' : '已占用 / 已购买' }}</span><span class="m-value">{{ fmtNum(isDraft ? item.estimated_occupied : item.occupied) }} / {{ fmtNum(item.bought) }}</span></div>
               <div class="m-row"><span class="m-label">{{ isDraft ? '预计缺件' : '缺件' }}</span><span class="m-value" :class="item.shortage > 0 ? 'warn-text' : ''">{{ fmtNum(item.shortage) }}</span></div>
               <div class="m-row"><span class="m-label">归属成本</span><span class="m-value">{{ fmtMoney(item.allocated_cost) }}</span></div>
@@ -638,7 +698,7 @@ onMounted(() => load())
                 <template v-if="isDraft">
                   <template v-if="item.component_id === null">
                     <button class="btn sm" type="button" @click="openBind(item)">绑定</button>
-                    <button class="btn sm" type="button" @click="newComponent(item)">建新元件</button>
+                    <button class="btn sm" type="button" @click="openNewComponent(item)">建新元件</button>
                   </template>
                   <template v-else>
                     <button class="btn sm ghost" type="button" @click="openBind(item)">改绑</button>
@@ -756,6 +816,17 @@ onMounted(() => load())
         </div>
       </div>
     </template>
+
+    <ComponentModal
+      v-model="newCompOpen"
+      :settings="settings"
+      :categories="componentCategories"
+      :prefill="newCompPrefill"
+      :auto-fill-location="false"
+      title="新建元件并绑定"
+      ok-text="创建并绑定"
+      :on-submit="saveNewComponent"
+    />
 
     <AppModal v-model="editOpen" title="编辑项目信息" :on-ok="saveEdit">
       <label class="f">

@@ -2,6 +2,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +57,7 @@ func (h *Handler) routes() {
 	h.mux.HandleFunc("POST /api/projects/{id}/rematch", h.rematch)
 	h.mux.HandleFunc("POST /api/projects/{id}/items/{iid}/bind", h.bindItem)
 	h.mux.HandleFunc("POST /api/projects/{id}/items/{iid}/newcomponent", h.newComponentFromItem)
+	h.mux.HandleFunc("POST /api/projects/{id}/items/{iid}/loss", h.setItemLoss)
 	h.mux.HandleFunc("DELETE /api/projects/{id}/items/{iid}", h.deleteItem)
 	h.mux.HandleFunc("POST /api/projects/{id}/confirm", h.confirmProject)
 	h.mux.HandleFunc("POST /api/projects/{id}/purchase", h.purchaseItems)
@@ -386,12 +388,58 @@ func (h *Handler) newComponentFromItem(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	result, err := h.svc.NewComponentFromItem(r.Context(), pid, iid)
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "请求体过大")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "读取请求体失败")
+		return
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		result, err := h.svc.NewComponentFromItem(r.Context(), pid, iid)
+		if err != nil {
+			handleError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, result)
+		return
+	}
+	var in service.ComponentInput
+	if err := json.Unmarshal(raw, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体不是有效 JSON："+err.Error())
+		return
+	}
+	result, err := h.svc.CreateComponentForItem(r.Context(), pid, iid, in)
 	if err != nil {
 		handleError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, result)
+}
+
+func (h *Handler) setItemLoss(w http.ResponseWriter, r *http.Request) {
+	pid, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	iid, ok := pathID(w, r, "iid")
+	if !ok {
+		return
+	}
+	var in service.ItemLossInput
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	detail, err := h.svc.SetItemLoss(r.Context(), pid, iid, in.NoLoss)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
 }
 
 func (h *Handler) deleteItem(w http.ResponseWriter, r *http.Request) {
