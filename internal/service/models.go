@@ -8,6 +8,9 @@ var Categories = []string{
 	"开关", "二极管", "晶体管", "电池", "变压器", "电机", "测试点", "螺丝", "其他",
 }
 
+// DefaultLossCategories is the default set of categories that incur loss.
+var DefaultLossCategories = []string{"电阻", "电容", "LED"}
+
 // DefaultPrefix maps a category to its default location prefix.
 var DefaultPrefix = map[string]string{
 	"电阻": "R", "电容": "C", "电感": "L", "IC": "U", "晶振": "Y",
@@ -60,6 +63,7 @@ type ComponentInput struct {
 	Location  string   `json:"location"`
 	Threshold *float64 `json:"threshold"`
 	NoLoss    bool     `json:"no_loss"`
+	LossMode  string   `json:"loss_mode"`
 }
 
 // Component is the API representation of a component.
@@ -76,6 +80,7 @@ type Component struct {
 	Location  string   `json:"location"`
 	Threshold *float64 `json:"threshold"`
 	NoLoss    bool     `json:"no_loss"`
+	LossMode  string   `json:"loss_mode"`
 }
 
 // AdjustInput is a stock adjustment request.
@@ -93,6 +98,7 @@ type Settings struct {
 	SlotDigits        int                 `json:"slot_digits"`
 	FootprintPresets  map[string][]string `json:"footprint_presets"`
 	Categories        []string            `json:"categories"`
+	LossCategories    []string            `json:"loss_categories"`
 }
 
 // SettingsInput is the settings update payload.
@@ -103,6 +109,7 @@ type SettingsInput struct {
 	SlotsPerBox       int                 `json:"slots_per_box"`
 	SlotDigits        int                 `json:"slot_digits"`
 	FootprintPresets  map[string][]string `json:"footprint_presets"`
+	LossCategories    []string            `json:"loss_categories"`
 }
 
 // ProjectInput is the project create/update payload.
@@ -120,28 +127,32 @@ type ProjectInput struct {
 
 // Project is a project with computed cost fields.
 type Project struct {
-	ID                 int64    `json:"id"`
-	Name               string   `json:"name"`
-	Status             string   `json:"status"`
-	CreatedAt          string   `json:"created_at"`
-	BoardCount         int      `json:"board_count"`
-	LossRatio          *float64 `json:"loss_ratio"`
-	LossRatioEffective float64  `json:"loss_ratio_effective"`
-	NeedsPCB           bool     `json:"needs_pcb"`
-	PCBCost            float64  `json:"pcb_cost"`
-	NeedsStencil       bool     `json:"needs_stencil"`
-	StencilCost        float64  `json:"stencil_cost"`
-	OtherCost          float64  `json:"other_cost"`
-	Revenue            *float64 `json:"revenue"`
-	Note               string   `json:"note"`
-	ClosedAt           *string  `json:"closed_at"`
-	CompletedAt        *string  `json:"completed_at"`
-	ParentProjectID    *int64   `json:"parent_project_id"`
-	AllocatedCost      float64  `json:"allocated_cost"`
-	PurchaseCost       float64  `json:"purchase_cost"`
-	CostTotal          float64  `json:"cost_total"`
-	ItemCount          int      `json:"item_count"`
-	SeriesCount        int      `json:"series_count"`
+	ID                    int64    `json:"id"`
+	Name                  string   `json:"name"`
+	Status                string   `json:"status"`
+	CreatedAt             string   `json:"created_at"`
+	BoardCount            int      `json:"board_count"`
+	LossRatio             *float64 `json:"loss_ratio"`
+	LossRatioEffective    float64  `json:"loss_ratio_effective"`
+	NeedsPCB              bool     `json:"needs_pcb"`
+	PCBCost               float64  `json:"pcb_cost"`
+	NeedsStencil          bool     `json:"needs_stencil"`
+	StencilCost           float64  `json:"stencil_cost"`
+	OtherCost             float64  `json:"other_cost"`
+	Revenue               *float64 `json:"revenue"`
+	Note                  string   `json:"note"`
+	ClosedAt              *string  `json:"closed_at"`
+	CompletedAt           *string  `json:"completed_at"`
+	ParentProjectID       *int64   `json:"parent_project_id"`
+	AllocatedCost         float64  `json:"allocated_cost"`
+	PurchaseCost          float64  `json:"purchase_cost"`
+	LossCost              float64  `json:"loss_cost"`
+	CostTotal             float64  `json:"cost_total"`
+	CostPerBoard          float64  `json:"cost_per_board"`
+	EstimatedCostTotal    float64  `json:"estimated_cost_total"`
+	EstimatedCostPerBoard float64  `json:"estimated_cost_per_board"`
+	ItemCount             int      `json:"item_count"`
+	SeriesCount           int      `json:"series_count"`
 }
 
 // ComponentBrief is the embedded component snapshot on a project item.
@@ -149,9 +160,11 @@ type ComponentBrief struct {
 	ID        int64   `json:"id"`
 	Name      string  `json:"name"`
 	Footprint string  `json:"footprint"`
+	Category  string  `json:"category"`
 	Qty       int     `json:"qty"`
 	UnitPrice float64 `json:"unit_price"`
 	NoLoss    bool    `json:"no_loss"`
+	LossMode  string  `json:"loss_mode"`
 }
 
 // ProjectItem is a BOM line with computed requirement/shortage.
@@ -168,6 +181,7 @@ type ProjectItem struct {
 	Bought            int             `json:"bought"`
 	BoughtCost        float64         `json:"bought_cost"`
 	AllocatedCost     float64         `json:"allocated_cost"`
+	EstimatedCost     float64         `json:"estimated_cost"`
 	Shortage          int             `json:"shortage"`
 	NoLoss            bool            `json:"no_loss"`
 	InferredCategory  string          `json:"inferred_category"`
@@ -194,12 +208,13 @@ type PendingPurchase struct {
 
 // SeriesMember is one project in a re-order series.
 type SeriesMember struct {
-	ID         int64    `json:"id"`
-	Name       string   `json:"name"`
-	Status     string   `json:"status"`
-	BoardCount int      `json:"board_count"`
-	CostTotal  float64  `json:"cost_total"`
-	Revenue    *float64 `json:"revenue"`
+	ID           int64    `json:"id"`
+	Name         string   `json:"name"`
+	Status       string   `json:"status"`
+	BoardCount   int      `json:"board_count"`
+	CostTotal    float64  `json:"cost_total"`
+	CostPerBoard float64  `json:"cost_per_board"`
+	Revenue      *float64 `json:"revenue"`
 }
 
 // ProjectSeries aggregates a re-order series.
@@ -213,16 +228,49 @@ type ProjectSeries struct {
 
 // ProjectDetail is the full project view.
 type ProjectDetail struct {
-	Project          Project           `json:"project"`
-	Items            []ProjectItem     `json:"items"`
-	Purchases        []ProjectPurchase `json:"purchases"`
-	PendingPurchases []PendingPurchase `json:"pending_purchases"`
-	Series           ProjectSeries     `json:"series"`
-	CostComponents   float64           `json:"cost_components"`
-	CostBought       float64           `json:"cost_bought"`
-	CostExtra        float64           `json:"cost_extra"`
-	CostTotal        float64           `json:"cost_total"`
-	ShortageTotal    int               `json:"shortage_total"`
+	Project                 Project           `json:"project"`
+	Items                   []ProjectItem     `json:"items"`
+	Purchases               []ProjectPurchase `json:"purchases"`
+	PendingPurchases        []PendingPurchase `json:"pending_purchases"`
+	Losses                  []ProjectLoss     `json:"losses"`
+	Series                  ProjectSeries     `json:"series"`
+	CostComponents          float64           `json:"cost_components"`
+	CostBought              float64           `json:"cost_bought"`
+	CostLosses              float64           `json:"cost_losses"`
+	CostExtra               float64           `json:"cost_extra"`
+	CostTotal               float64           `json:"cost_total"`
+	CostPerBoard            float64           `json:"cost_per_board"`
+	EstimatedCostComponents float64           `json:"estimated_cost_components"`
+	EstimatedCostTotal      float64           `json:"estimated_cost_total"`
+	EstimatedCostPerBoard   float64           `json:"estimated_cost_per_board"`
+	ShortageTotal           int               `json:"shortage_total"`
+}
+
+// ProjectLoss is a project extra-loss record.
+type ProjectLoss struct {
+	ID          int64   `json:"id"`
+	ProjectID   int64   `json:"project_id"`
+	ComponentID *int64  `json:"component_id"`
+	Name        string  `json:"name"`
+	Footprint   string  `json:"footprint"`
+	Qty         int     `json:"qty"`
+	UnitPrice   float64 `json:"unit_price"`
+	Cost        float64 `json:"cost"`
+	DeductStock bool    `json:"deduct_stock"`
+	Note        string  `json:"note"`
+	CreatedAt   string  `json:"created_at"`
+}
+
+// ProjectLossInput is the payload for recording an extra project loss.
+type ProjectLossInput struct {
+	ComponentID *int64   `json:"component_id"`
+	Name        string   `json:"name"`
+	Footprint   string   `json:"footprint"`
+	Qty         int      `json:"qty"`
+	UnitPrice   *float64 `json:"unit_price"`
+	Cost        *float64 `json:"cost"`
+	DeductStock bool     `json:"deduct_stock"`
+	Note        string   `json:"note"`
 }
 
 // ItemLossInput sets a project item's per-item no_loss override.

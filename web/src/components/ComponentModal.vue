@@ -1,10 +1,13 @@
 <script lang="ts">
+import type { LossMode } from '../types'
+
 export interface ComponentPrefill {
   name: string
   footprint: string
   category: string
   note?: string
   no_loss?: boolean
+  loss_mode?: LossMode
 }
 </script>
 
@@ -35,7 +38,7 @@ interface ComponentForm {
   threshold: number | ''
   note: string
   location: string
-  no_loss: boolean
+  loss_mode: Component['loss_mode']
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -56,7 +59,7 @@ const form = reactive<ComponentForm>({
   threshold: '',
   note: '',
   location: '',
-  no_loss: false,
+  loss_mode: 'default',
 })
 const aliasText = ref('')
 const aliasHint = ref<string[]>([])
@@ -74,6 +77,9 @@ const catPresets = computed(() => {
 const isNew = computed(() => !props.component)
 const modalTitle = computed(
   () => props.title || (props.component ? '编辑元件' : '新增元件'),
+)
+const categoryLossEnabled = computed(
+  () => props.settings?.loss_categories?.includes(form.category) ?? false,
 )
 
 function onAliasInput(): void {
@@ -138,7 +144,7 @@ function resetForm(): void {
   form.threshold = ''
   form.note = ''
   form.location = ''
-  form.no_loss = false
+  form.loss_mode = 'default'
   aliasText.value = ''
   aliasHint.value = []
   aliasesEdited.value = false
@@ -155,7 +161,7 @@ function loadComponent(component: Component): void {
   form.threshold = component.threshold ?? ''
   form.note = component.note
   form.location = component.location
-  form.no_loss = component.no_loss
+  form.loss_mode = component.loss_mode ?? (component.no_loss ? 'disabled' : 'default')
   aliasText.value = component.alias_list.join(', ')
   aliasHint.value = []
   aliasesEdited.value = true
@@ -172,7 +178,7 @@ function loadPrefill(prefill: ComponentPrefill): void {
   form.threshold = ''
   form.note = prefill.note ?? ''
   form.location = ''
-  form.no_loss = prefill.no_loss ?? false
+  form.loss_mode = prefill.loss_mode ?? (prefill.no_loss ? 'disabled' : 'default')
   aliasText.value = ''
   aliasHint.value = []
   aliasesEdited.value = false
@@ -212,7 +218,8 @@ async function submit(): Promise<boolean | void> {
     note: form.note.trim(),
     location: form.location.trim(),
     threshold: form.threshold === '' ? null : Number(form.threshold),
-    no_loss: form.no_loss,
+    loss_mode: form.loss_mode,
+    no_loss: form.loss_mode === 'disabled',
   }
   return props.onSubmit(payload)
 }
@@ -282,9 +289,13 @@ onBeforeUnmount(() => {
     <div v-if="aliasHint.length" class="hint" style="margin: -6px 0 12px">
       自动生成：{{ aliasHint.join(' / ') }}
     </div>
-    <label class="checkline">
-      <input v-model="form.no_loss" type="checkbox" />
-      不计损耗（免损耗，如屏幕/模块等，项目匹配时默认按 0% 损耗计算）
+    <label class="f">
+      损耗策略
+      <select v-model="form.loss_mode">
+        <option value="default">跟随类别默认（当前：{{ categoryLossEnabled ? '计入损耗' : '免损耗' }}）</option>
+        <option value="enabled">强制计入损耗</option>
+        <option value="disabled">强制免损耗</option>
+      </select>
     </label>
     <label class="f">
       备注

@@ -35,6 +35,10 @@ var (
 	resRParseRe  = regexp.MustCompile(`^(\d+)r(\d+)$`)
 
 	unitTokenRe = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)?[A-Za-zΩΩω]*`)
+
+	footResRe = regexp.MustCompile(`^r(0201|0402|0603|0805|1206|1210|2010|2512)`)
+	footCapRe = regexp.MustCompile(`^c(0201|0402|0603|0805|1206|1210|1812|2512)`)
+	footIndRe = regexp.MustCompile(`^l(0201|0402|0603|0805|1008|1206|1210|2512)`)
 )
 
 var smdSizes = map[string]struct{}{
@@ -339,6 +343,26 @@ func InferCategory(name, designator string) string {
 		case strings.HasSuffix(candidate, "H"):
 			return "电感"
 		}
+	}
+	return "其他"
+}
+
+// InferCategoryWithFootprint guesses a component category from name, designator,
+// and footprint.
+func InferCategoryWithFootprint(name, footprint, designator string) string {
+	if cat := InferCategory(name, designator); cat != "其他" {
+		return cat
+	}
+	nf := Norm(footprint)
+	switch {
+	case strings.HasPrefix(nf, "led"):
+		return "LED"
+	case footResRe.MatchString(nf) || strings.HasPrefix(nf, "res"):
+		return "电阻"
+	case footCapRe.MatchString(nf) || strings.HasPrefix(nf, "cap"):
+		return "电容"
+	case footIndRe.MatchString(nf) || strings.HasPrefix(nf, "ind"):
+		return "电感"
 	}
 	return "其他"
 }

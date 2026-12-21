@@ -41,6 +41,7 @@ export const logTypeName: Record<string, string> = {
   occupy: '占用',
   return: '退回',
   purchase: '采购',
+  loss: '损耗',
 }
 
 export const logTypeTag: Record<string, string> = {
@@ -49,4 +50,5 @@ export const logTypeTag: Record<string, string> = {
   occupy: 'blue',
   return: 'org',
   purchase: 'green',
+  loss: 'red',
 }

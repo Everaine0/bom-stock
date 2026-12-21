@@ -209,3 +209,26 @@ func TestUnitEqMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestInferCategoryWithFootprint(t *testing.T) {
+	tests := []struct {
+		name, footprint, designator, want string
+	}{
+		{"0.1u", "C0603", "", "电容"},
+		{"10k", "R0603", "", "电阻"},
+		{"LED", "LED0603-RD", "", "LED"},
+		{"10uH", "L1008", "", "电感"},
+		{"PART", "RES0603", "", "电阻"},
+		{"PART", "CAP-0805", "", "电容"},
+		{"PART", "IND0805", "", "电感"},
+		{"PART", "LED-0805", "", "LED"},
+		{"LM358", "SOP-8", "U1", "IC"},
+		{"unknown", "UNKNOWN-FP", "", "其他"},
+	}
+	for _, tc := range tests {
+		if got := InferCategoryWithFootprint(tc.name, tc.footprint, tc.designator); got != tc.want {
+			t.Errorf("InferCategoryWithFootprint(%q,%q,%q) = %q, want %q",
+				tc.name, tc.footprint, tc.designator, got, tc.want)
+		}
+	}
+}
