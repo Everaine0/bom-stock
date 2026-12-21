@@ -213,6 +213,20 @@ td .cell-main { font-weight: 600; overflow-wrap: anywhere; }
 .tag.red { background: var(--danger-soft); color: var(--danger); }
 .tag.gray { background: var(--panel3); color: var(--muted); }
 
+.loss-toggle {
+  display: inline-flex; align-items: center;
+  font-size: 11px; padding: 1px 6px; margin-left: 4px;
+  border-radius: 99px; border: 1px dashed var(--line);
+  background: var(--panel2); color: var(--muted); cursor: pointer;
+  line-height: 1.5; white-space: nowrap; vertical-align: baseline;
+}
+.loss-toggle:hover { border-color: var(--accent); color: var(--text); }
+.loss-toggle.exempt {
+  background: var(--accent-soft); border: 1px solid var(--accent);
+  color: var(--accent); font-weight: 600;
+}
+.loss-toggle:disabled { opacity: 0.6; cursor: wait; }
+
 .pill {
   display: inline-block; padding: 1px 9px; border-radius: 6px;
   background: var(--panel3); margin: 1px 3px 1px 0;

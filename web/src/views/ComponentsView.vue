@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRoute, useRouter } from 'vue-router'
 import { api, errorMessage } from '../api'
 import AppModal from '../components/AppModal.vue'
-import FootprintCombo from '../components/FootprintCombo.vue'
+import ComponentModal from '../components/ComponentModal.vue'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import type { Component, ComponentInput, Settings } from '../types'
@@ -11,16 +11,6 @@ import { fmtNum, fmtUnitPrice } from '../utils/format'
 import { unitEqMatch } from '../utils/units'
 
 type StockStatus = 'ok' | 'warn' | 'out'
-
-interface ComponentForm {
-  name: string
-  footprint: string
-  category: string
-  unit_price: number | ''
-  threshold: number | ''
-  note: string
-  location: string
-}
 
 const route = useRoute()
 const router = useRouter()
@@ -181,140 +171,18 @@ async function refreshPreservingScroll(): Promise<void> {
 /* ------------------------------------------------------------ component modal */
 const modalOpen = ref(false)
 const editing = ref<Component | null>(null)
-const form = reactive<ComponentForm>({
-  name: '',
-  footprint: '',
-  category: '电阻',
-  unit_price: '',
-  threshold: '',
-  note: '',
-  location: '',
-})
-const aliasText = ref('')
-const aliasHint = ref<string[]>([])
-const aliasesEdited = ref(false)
-const locationEdited = ref(false)
-let aliasTimer: number | undefined
-let aliasSeq = 0
-let locationSeq = 0
-
-const catPresets = computed(() => {
-  const presets = settings.value?.footprint_presets ?? {}
-  return presets[form.category] ?? []
-})
-
-const isNew = computed(() => editing.value === null)
-
-function resetForm(): void {
-  form.name = ''
-  form.footprint = ''
-  form.category = settings.value?.categories?.[0] ?? '电阻'
-  form.unit_price = ''
-  form.threshold = ''
-  form.note = ''
-  form.location = ''
-  aliasText.value = ''
-  aliasHint.value = []
-  aliasesEdited.value = false
-  locationEdited.value = false
-}
 
 function openCreate(): void {
   editing.value = null
-  resetForm()
   modalOpen.value = true
-  void autoLocation(true)
-  scheduleAliasSuggest()
 }
 
 function openEdit(component: Component): void {
   editing.value = component
-  form.name = component.name
-  form.footprint = component.footprint
-  form.category = component.category
-  form.unit_price = component.unit_price
-  form.threshold = component.threshold ?? ''
-  form.note = component.note
-  form.location = component.location
-  aliasText.value = component.alias_list.join(', ')
-  aliasHint.value = []
-  aliasesEdited.value = true
-  locationEdited.value = true
   modalOpen.value = true
 }
 
-function onAliasInput(): void {
-  aliasesEdited.value = true
-}
-
-function onLocationInput(): void {
-  locationEdited.value = true
-}
-
-function onCategoryChange(): void {
-  if (!locationEdited.value) void autoLocation(true)
-  scheduleAliasSuggest()
-}
-
-async function autoLocation(force = false): Promise<void> {
-  if (!force && locationEdited.value) return
-  const seq = ++locationSeq
-  try {
-    const result = await api.get<{ location: string }>(
-      `/components/next-location?category=${encodeURIComponent(form.category)}`,
-    )
-    if (seq === locationSeq && !locationEdited.value) form.location = result.location
-  } catch {
-    /* silent: user can type a location manually */
-  }
-}
-
-function scheduleAliasSuggest(): void {
-  if (aliasTimer) window.clearTimeout(aliasTimer)
-  aliasTimer = window.setTimeout(() => {
-    void fetchAliases()
-  }, 200)
-}
-
-async function fetchAliases(): Promise<void> {
-  if (!modalOpen.value || !form.name.trim()) {
-    aliasHint.value = []
-    return
-  }
-  const seq = ++aliasSeq
-  try {
-    const result = await api.get<{ aliases: string[] }>(
-      `/components/suggest-aliases?name=${encodeURIComponent(form.name)}&category=${encodeURIComponent(form.category)}`,
-    )
-    if (seq !== aliasSeq) return
-    aliasHint.value = result.aliases
-    if (isNew.value && !aliasesEdited.value) aliasText.value = result.aliases.join(', ')
-  } catch {
-    /* silent: aliases are optional */
-  }
-}
-
-watch(
-  () => [form.name, form.category],
-  () => {
-    if (modalOpen.value) scheduleAliasSuggest()
-  },
-)
-
-async function saveComponent(): Promise<void> {
-  const payload: ComponentInput = {
-    name: form.name.trim(),
-    footprint: form.footprint.trim(),
-    category: form.category,
-    aliases: aliasText.value
-      .split(/[,，;；]/)
-      .map((value) => value.trim())
-      .filter(Boolean),
-    unit_price: Number(form.unit_price || 0),
-    note: form.note.trim(),
-    location: form.location.trim(),
-    threshold: form.threshold === '' ? null : Number(form.threshold),
-  }
+async function saveComponent(payload: ComponentInput): Promise<void> {
   if (editing.value) {
     await api.put<{ ok: boolean }>(`/components/${editing.value.id}`, payload)
     toast('元件已更新')
@@ -380,7 +248,6 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   if (searchTimer) window.clearTimeout(searchTimer)
-  if (aliasTimer) window.clearTimeout(aliasTimer)
 })
 </script>
 
@@ -447,6 +314,7 @@ onBeforeUnmount(() => {
                   <span v-if="statusLabel(component)" class="tag" :class="statusTag(component)" style="margin-left: 6px">
                     {{ statusLabel(component) }}
                   </span>
+                  <span v-if="component.no_loss" class="tag blue" style="margin-left: 6px">免损耗</span>
                 </td>
                 <td>{{ component.footprint || '—' }}</td>
                 <td><span class="tag">{{ component.category }}</span></td>
@@ -486,9 +354,12 @@ onBeforeUnmount(() => {
                 <div class="m-title" :style="{ color: statusColor(component) }">{{ component.name }}</div>
                 <div class="m-sub">{{ component.footprint || '无封装' }} · {{ component.category }}</div>
               </div>
-              <span v-if="statusLabel(component)" class="tag" :class="statusTag(component)">
-                {{ statusLabel(component) }}
-              </span>
+              <div v-if="component.no_loss || statusLabel(component)" class="bar" style="gap: 6px; justify-content: flex-end">
+                <span v-if="component.no_loss" class="tag blue">免损耗</span>
+                <span v-if="statusLabel(component)" class="tag" :class="statusTag(component)">
+                  {{ statusLabel(component) }}
+                </span>
+              </div>
             </div>
             <div class="m-row"><span class="m-label">位置</span><span class="m-value">{{ component.location || '—' }}</span></div>
             <div class="m-row"><span class="m-label">单价</span><span class="m-value">{{ fmtUnitPrice(component.unit_price) }}</span></div>
@@ -514,64 +385,13 @@ onBeforeUnmount(() => {
       </div>
     </template>
 
-    <AppModal v-model="modalOpen" :title="isNew ? '新增元件' : '编辑元件'" :on-ok="saveComponent">
-      <label class="f">
-        名称
-        <input v-model="form.name" type="text" placeholder="如 10kΩ / 0.1uF / 1N4007" />
-      </label>
-      <label class="f">
-        封装
-        <FootprintCombo v-model="form.footprint" :options="catPresets" />
-        <small class="muted">点击右侧箭头选择类别预设，也可直接输入</small>
-      </label>
-      <div class="row2">
-        <label class="f">
-          类别
-          <select v-model="form.category" @change="onCategoryChange">
-            <option v-for="item in categories" :key="item" :value="item">{{ item }}</option>
-          </select>
-        </label>
-        <label class="f">
-          单价(元/个)
-          <input v-model.number="form.unit_price" type="number" min="0" step="0.001" />
-        </label>
-      </div>
-      <div class="row2">
-        <label class="f">
-          预警阈值(件)
-          <input
-            v-model.number="form.threshold"
-            type="number"
-            min="0"
-            :placeholder="`留空用全局(${settings?.low_stock_threshold ?? 0})`"
-          />
-        </label>
-        <label class="f">
-          存放位置
-          <span class="form-inline">
-            <input
-              v-model="form.location"
-              type="text"
-              placeholder="如 R1-01"
-              @input="onLocationInput"
-            />
-            <button class="btn sm" type="button" @click="autoLocation(true)">自动分配</button>
-          </span>
-        </label>
-      </div>
-      <label class="f">
-        同类型别名
-        <small class="muted">（逗号分隔；按名称+类别自动生成等价写法）</small>
-        <input v-model="aliasText" type="text" placeholder="如 100nf, 104" @input="onAliasInput" />
-      </label>
-      <div v-if="aliasHint.length" class="hint" style="margin: -6px 0 12px">
-        自动生成：{{ aliasHint.join(' / ') }}
-      </div>
-      <label class="f">
-        备注
-        <input v-model="form.note" type="text" />
-      </label>
-    </AppModal>
+    <ComponentModal
+      v-model="modalOpen"
+      :settings="settings"
+      :categories="categories"
+      :component="editing"
+      :on-submit="saveComponent"
+    />
 
     <AppModal
       v-model="adjustOpen"

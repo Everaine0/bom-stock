@@ -14,7 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 // DB is the SQLite-backed store.
 type DB struct {
@@ -67,6 +67,7 @@ type Component struct {
 	Note      string   `json:"note"`
 	Location  string   `json:"location"`
 	Threshold *float64 `json:"threshold"`
+	NoLoss    BoolInt  `json:"no_loss"`
 }
 
 // StockLog is a stock_logs table row.
@@ -102,18 +103,19 @@ type Project struct {
 
 // ProjectItem is a project_items table row.
 type ProjectItem struct {
-	ID            int64   `json:"id"`
-	ProjectID     int64   `json:"project_id"`
-	ComponentID   *int64  `json:"component_id"`
-	Name          string  `json:"name"`
-	Footprint     string  `json:"footprint"`
-	Designator    string  `json:"designator"`
-	QtyPerBoard   int     `json:"qty_per_board"`
-	TotalNeeded   int     `json:"total_needed"`
-	Occupied      int     `json:"occupied"`
-	Bought        int     `json:"bought"`
-	BoughtCost    float64 `json:"bought_cost"`
-	AllocatedCost float64 `json:"allocated_cost"`
+	ID            int64    `json:"id"`
+	ProjectID     int64    `json:"project_id"`
+	ComponentID   *int64   `json:"component_id"`
+	Name          string   `json:"name"`
+	Footprint     string   `json:"footprint"`
+	Designator    string   `json:"designator"`
+	QtyPerBoard   int      `json:"qty_per_board"`
+	TotalNeeded   int      `json:"total_needed"`
+	Occupied      int      `json:"occupied"`
+	Bought        int      `json:"bought"`
+	BoughtCost    float64  `json:"bought_cost"`
+	AllocatedCost float64  `json:"allocated_cost"`
+	NoLoss        *BoolInt `json:"no_loss,omitempty"`
 }
 
 // ProjectPurchase is a project_purchases table row.
@@ -231,7 +233,7 @@ func (d *DB) DumpAll(ctx context.Context) (*Backup, error) {
 	}); err != nil {
 		return nil, err
 	}
-	componentCols := `id, name, footprint, category, aliases, qty, unit_price, note, location, threshold`
+	componentCols := `id, name, footprint, category, aliases, qty, unit_price, note, location, threshold, no_loss`
 	if b.Components, err = dumpRows(ctx, d, `SELECT `+componentCols+` FROM components ORDER BY id`, scanComponent); err != nil {
 		return nil, err
 	}
@@ -254,12 +256,12 @@ const projectCols = `id, name, status, created_at, board_count, loss_ratio, need
 	needs_stencil, stencil_cost, other_cost, revenue, note, closed_at, completed_at, parent_project_id`
 
 const projectItemCols = `id, project_id, component_id, name, footprint, designator, qty_per_board,
-	total_needed, occupied, bought, bought_cost, allocated_cost`
+	total_needed, occupied, bought, bought_cost, allocated_cost, no_loss`
 
 func scanComponent(r *sql.Rows) (Component, error) {
 	var c Component
 	var threshold sql.NullFloat64
-	err := r.Scan(&c.ID, &c.Name, &c.Footprint, &c.Category, &c.Aliases, &c.Qty, &c.UnitPrice, &c.Note, &c.Location, &threshold)
+	err := r.Scan(&c.ID, &c.Name, &c.Footprint, &c.Category, &c.Aliases, &c.Qty, &c.UnitPrice, &c.Note, &c.Location, &threshold, &c.NoLoss)
 	if threshold.Valid {
 		v := threshold.Float64
 		c.Threshold = &v
@@ -311,11 +313,16 @@ func scanProject(r *sql.Rows) (Project, error) {
 func scanProjectItem(r *sql.Rows) (ProjectItem, error) {
 	var it ProjectItem
 	var componentID sql.NullInt64
+	var noLoss sql.NullInt64
 	err := r.Scan(&it.ID, &it.ProjectID, &componentID, &it.Name, &it.Footprint, &it.Designator,
-		&it.QtyPerBoard, &it.TotalNeeded, &it.Occupied, &it.Bought, &it.BoughtCost, &it.AllocatedCost)
+		&it.QtyPerBoard, &it.TotalNeeded, &it.Occupied, &it.Bought, &it.BoughtCost, &it.AllocatedCost, &noLoss)
 	if componentID.Valid {
 		v := componentID.Int64
 		it.ComponentID = &v
+	}
+	if noLoss.Valid {
+		v := BoolInt(noLoss.Int64)
+		it.NoLoss = &v
 	}
 	return it, err
 }
@@ -343,9 +350,9 @@ func (d *DB) RestoreAll(ctx context.Context, b *Backup) error {
 			}
 		}
 		for _, c := range b.Components {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO components(id, name, footprint, category, aliases, qty, unit_price, note, location, threshold)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				c.ID, c.Name, c.Footprint, c.Category, c.Aliases, c.Qty, c.UnitPrice, c.Note, c.Location, c.Threshold); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO components(id, name, footprint, category, aliases, qty, unit_price, note, location, threshold, no_loss)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				c.ID, c.Name, c.Footprint, c.Category, c.Aliases, c.Qty, c.UnitPrice, c.Note, c.Location, c.Threshold, c.NoLoss.Int()); err != nil {
 				return err
 			}
 		}
@@ -368,9 +375,13 @@ func (d *DB) RestoreAll(ctx context.Context, b *Backup) error {
 			if b.Version < 2 && allocated == 0 && it.BoughtCost > 0 {
 				allocated = it.BoughtCost
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO project_items(`+projectItemCols+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			var noLoss any
+			if it.NoLoss != nil {
+				noLoss = it.NoLoss.Int()
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO project_items(`+projectItemCols+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				it.ID, it.ProjectID, it.ComponentID, it.Name, it.Footprint, it.Designator,
-				it.QtyPerBoard, it.TotalNeeded, it.Occupied, it.Bought, it.BoughtCost, allocated); err != nil {
+				it.QtyPerBoard, it.TotalNeeded, it.Occupied, it.Bought, it.BoughtCost, allocated, noLoss); err != nil {
 				return err
 			}
 		}

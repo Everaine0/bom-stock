@@ -59,6 +59,7 @@ type ComponentInput struct {
 	Note      string   `json:"note"`
 	Location  string   `json:"location"`
 	Threshold *float64 `json:"threshold"`
+	NoLoss    bool     `json:"no_loss"`
 }
 
 // Component is the API representation of a component.
@@ -74,6 +75,7 @@ type Component struct {
 	Note      string   `json:"note"`
 	Location  string   `json:"location"`
 	Threshold *float64 `json:"threshold"`
+	NoLoss    bool     `json:"no_loss"`
 }
 
 // AdjustInput is a stock adjustment request.
@@ -149,6 +151,7 @@ type ComponentBrief struct {
 	Footprint string  `json:"footprint"`
 	Qty       int     `json:"qty"`
 	UnitPrice float64 `json:"unit_price"`
+	NoLoss    bool    `json:"no_loss"`
 }
 
 // ProjectItem is a BOM line with computed requirement/shortage.
@@ -166,6 +169,8 @@ type ProjectItem struct {
 	BoughtCost        float64         `json:"bought_cost"`
 	AllocatedCost     float64         `json:"allocated_cost"`
 	Shortage          int             `json:"shortage"`
+	NoLoss            bool            `json:"no_loss"`
+	InferredCategory  string          `json:"inferred_category"`
 	Component         *ComponentBrief `json:"component"`
 }
 
@@ -218,6 +223,11 @@ type ProjectDetail struct {
 	CostExtra        float64           `json:"cost_extra"`
 	CostTotal        float64           `json:"cost_total"`
 	ShortageTotal    int               `json:"shortage_total"`
+}
+
+// ItemLossInput sets a project item's per-item no_loss override.
+type ItemLossInput struct {
+	NoLoss *bool `json:"no_loss"`
 }
 
 // BindInput binds or unbinds a project item.

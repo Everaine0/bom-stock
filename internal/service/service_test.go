@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"math"
 	"path/filepath"
@@ -582,4 +583,300 @@ func TestDraftProjectEstimatedShortagePreview(t *testing.T) {
 				want.designator, it.EstimatedOccupied, it.Occupied)
 		}
 	}
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func TestComponentNoLossAppliesToDraftAndConfirmedProjects(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	noLossID, err := svc.CreateComponent(ctx, ComponentInput{
+		Name: "FPC-24P", Footprint: "FPC-24", Category: "连接器", UnitPrice: 1.0, NoLoss: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AdjustStock(ctx, noLossID, 10, "initial"); err != nil {
+		t.Fatal(err)
+	}
+	normalID := mustCreateComponent(t, svc, "10k", "R0603", "电阻", 0.1)
+	if _, err := svc.AdjustStock(ctx, normalID, 10, "initial"); err != nil {
+		t.Fatal(err)
+	}
+
+	// LossRatio nil => use the default 5% global loss.
+	pid := mustCreateProject(t, svc, "no-loss", 1, nil, 0)
+	mustUpload(t, svc, pid, "Name,Designator,Footprint,Quantity\nFPC-24P,FPC1,FPC-24,1\n10k,R1,R0603,1\n")
+
+	draft := mustDetail(t, svc, pid)
+	fpc := findItem(t, draft, "FPC1")
+	if !fpc.NoLoss || fpc.Needed != 1 {
+		t.Fatalf("draft no-loss item = no_loss %v needed %d, want true/1", fpc.NoLoss, fpc.Needed)
+	}
+	if fpc.Component == nil || !fpc.Component.NoLoss {
+		t.Fatalf("draft component brief no_loss = %+v, want true", fpc.Component)
+	}
+	res := findItem(t, draft, "R1")
+	if res.NoLoss || res.Needed != 2 {
+		t.Fatalf("draft normal item = no_loss %v needed %d, want false/2", res.NoLoss, res.Needed)
+	}
+	if fpc.InferredCategory == "" {
+		t.Fatalf("draft item inferred_category is empty")
+	}
+
+	confirmed, err := svc.ConfirmProject(ctx, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fpc = findItem(t, confirmed, "FPC1")
+	if !fpc.NoLoss || fpc.Needed != 1 || fpc.Occupied != 1 {
+		t.Fatalf("confirmed no-loss item = no_loss %v needed %d occupied %d, want true/1/1", fpc.NoLoss, fpc.Needed, fpc.Occupied)
+	}
+	res = findItem(t, confirmed, "R1")
+	if res.NoLoss || res.Needed != 2 || res.Occupied != 2 {
+		t.Fatalf("confirmed normal item = no_loss %v needed %d occupied %d, want false/2/2", res.NoLoss, res.Needed, res.Occupied)
+	}
+}
+
+func TestSetItemLossOverridesComponentDefaultInDraft(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	mustCreateComponent(t, svc, "Header", "H2.0", "连接器", 0.5) // no_loss defaults false
+	noLossID, err := svc.CreateComponent(ctx, ComponentInput{
+		Name: "Shield", Footprint: "SMD", Category: "其他", UnitPrice: 0.2, NoLoss: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noLossID == 0 {
+		t.Fatal("missing component id")
+	}
+	pid := mustCreateProject(t, svc, "override", 1, nil, 0)
+	mustUpload(t, svc, pid, "Name,Designator,Footprint,Quantity\nHeader,J1,H2.0,1\nShield,SH1,SMD,1\n")
+
+	before := mustDetail(t, svc, pid)
+	header := findItem(t, before, "J1")
+	shield := findItem(t, before, "SH1")
+	if header.NoLoss || header.Needed != 2 {
+		t.Fatalf("header before override = no_loss %v needed %d, want false/2", header.NoLoss, header.Needed)
+	}
+	if !shield.NoLoss || shield.Needed != 1 {
+		t.Fatalf("shield before override = no_loss %v needed %d, want true/1", shield.NoLoss, shield.Needed)
+	}
+
+	after, err := svc.SetItemLoss(ctx, pid, header.ID, boolPtr(true))
+	if err != nil {
+		t.Fatalf("enable no_loss: %v", err)
+	}
+	header = findItem(t, after, "J1")
+	if !header.NoLoss || header.Needed != 1 {
+		t.Fatalf("header after no_loss=true = no_loss %v needed %d, want true/1", header.NoLoss, header.Needed)
+	}
+
+	after, err = svc.SetItemLoss(ctx, pid, shield.ID, boolPtr(false))
+	if err != nil {
+		t.Fatalf("disable no_loss: %v", err)
+	}
+	shield = findItem(t, after, "SH1")
+	if shield.NoLoss || shield.Needed != 2 {
+		t.Fatalf("shield after no_loss=false = no_loss %v needed %d, want false/2", shield.NoLoss, shield.Needed)
+	}
+
+	// Clearing the override inherits the component default again.
+	after, err = svc.SetItemLoss(ctx, pid, shield.ID, nil)
+	if err != nil {
+		t.Fatalf("clear override: %v", err)
+	}
+	shield = findItem(t, after, "SH1")
+	if !shield.NoLoss || shield.Needed != 1 {
+		t.Fatalf("shield after clear override = no_loss %v needed %d, want true/1", shield.NoLoss, shield.Needed)
+	}
+
+	if _, err := svc.ConfirmProject(ctx, pid); err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.SetItemLoss(ctx, pid, header.ID, boolPtr(false))
+	expectAPIError(t, err, 400, "草稿")
+}
+
+func TestConfirmFreezesItemNoLossAgainstComponentChanges(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	compID := mustCreateComponent(t, svc, "Relay", "DIP-8", "其他", 1.0)
+	if _, err := svc.AdjustStock(ctx, compID, 20, "initial"); err != nil {
+		t.Fatal(err)
+	}
+	pid := mustCreateProject(t, svc, "freeze", 1, nil, 0)
+	mustUpload(t, svc, pid, "Name,Designator,Footprint,Quantity\nRelay,K1,DIP-8,1\n")
+	confirmed, err := svc.ConfirmProject(ctx, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := findItem(t, confirmed, "K1")
+	if item.NoLoss || item.Needed != 2 {
+		t.Fatalf("confirmed before toggle = no_loss %v needed %d, want false/2", item.NoLoss, item.Needed)
+	}
+	if _, err := svc.CompleteProject(ctx, pid); err != nil {
+		t.Fatal(err)
+	}
+
+	comp := findComponent(t, svc, "Relay")
+	if err := svc.UpdateComponent(ctx, comp.ID, ComponentInput{
+		Name: comp.Name, Footprint: comp.Footprint, Category: comp.Category,
+		Aliases: comp.AliasList, UnitPrice: comp.UnitPrice, Note: comp.Note,
+		Location: comp.Location, Threshold: comp.Threshold, NoLoss: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after := mustDetail(t, svc, pid)
+	item = findItem(t, after, "K1")
+	if item.NoLoss || item.Needed != 2 {
+		t.Fatalf("completed item altered after component toggle = no_loss %v needed %d, want false/2", item.NoLoss, item.Needed)
+	}
+	if item.Component == nil || !item.Component.NoLoss {
+		t.Fatalf("component brief should reflect current component no_loss true: %+v", item.Component)
+	}
+
+	// A new draft cloned from the completed project keeps the frozen item flag.
+	cloneID, _, err := svc.CloneProject(ctx, pid, CloneInput{BoardCount: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloned := mustDetail(t, svc, cloneID)
+	cloneItem := findItem(t, cloned, "K1")
+	if cloneItem.NoLoss || cloneItem.Needed != 2 {
+		t.Fatalf("cloned item = no_loss %v needed %d, want preserved false/2", cloneItem.NoLoss, cloneItem.Needed)
+	}
+}
+
+func TestClonePreservesItemNoLossOverrides(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	compA, err := svc.CreateComponent(ctx, ComponentInput{
+		Name: "CompA", Footprint: "FP-A", Category: "其他", UnitPrice: 0.5, NoLoss: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AdjustStock(ctx, compA, 20, "initial"); err != nil {
+		t.Fatal(err)
+	}
+	compB := mustCreateComponent(t, svc, "CompB", "FP-B", "其他", 0.5)
+	if _, err := svc.AdjustStock(ctx, compB, 20, "initial"); err != nil {
+		t.Fatal(err)
+	}
+	pid := mustCreateProject(t, svc, "clone-overrides", 1, nil, 0)
+	mustUpload(t, svc, pid, "Name,Designator,Footprint,Quantity\nCompA,A1,FP-A,1\nCompB,B1,FP-B,1\n")
+	draft := mustDetail(t, svc, pid)
+	a := findItem(t, draft, "A1")
+	b := findItem(t, draft, "B1")
+	if _, err := svc.SetItemLoss(ctx, pid, a.ID, boolPtr(false)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetItemLoss(ctx, pid, b.ID, boolPtr(true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ConfirmProject(ctx, pid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CompleteProject(ctx, pid); err != nil {
+		t.Fatal(err)
+	}
+
+	cloneID, _, err := svc.CloneProject(ctx, pid, CloneInput{BoardCount: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloned := mustDetail(t, svc, cloneID)
+	cloneA := findItem(t, cloned, "A1")
+	cloneB := findItem(t, cloned, "B1")
+	if cloneA.NoLoss || cloneA.Needed != 2 {
+		t.Fatalf("clone item A = no_loss %v needed %d, want false/2", cloneA.NoLoss, cloneA.Needed)
+	}
+	if !cloneB.NoLoss || cloneB.Needed != 1 {
+		t.Fatalf("clone item B = no_loss %v needed %d, want true/1", cloneB.NoLoss, cloneB.Needed)
+	}
+}
+
+func TestCreateComponentForItemUsesExplicitFieldsAndResetsOverride(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	pid := mustCreateProject(t, svc, "modal-create", 1, nil, 0)
+	mustUpload(t, svc, pid, "Name,Designator,Footprint,Quantity\nSTM32,U1,LQFP-48,1\n")
+	draft := mustDetail(t, svc, pid)
+	item := findItem(t, draft, "U1")
+	if _, err := svc.SetItemLoss(ctx, pid, item.ID, boolPtr(true)); err != nil {
+		t.Fatal(err)
+	}
+	var rawOverride sql.NullInt64
+	if err := svc.sql.QueryRowContext(ctx, `SELECT no_loss FROM project_items WHERE id=?`, item.ID).Scan(&rawOverride); err != nil {
+		t.Fatal(err)
+	}
+	if !rawOverride.Valid || rawOverride.Int64 != 1 {
+		t.Fatalf("override before create = %+v, want 1", rawOverride)
+	}
+
+	input := ComponentInput{
+		Name:      "Custom STM32",
+		Footprint: "LQFP-48",
+		Category:  "IC",
+		Aliases:   []string{"MCU"},
+		UnitPrice: 12.5,
+		Note:      "modal note",
+		Location:  "",
+		Threshold: nil,
+		NoLoss:    true,
+	}
+	result, err := svc.CreateComponentForItem(ctx, pid, item.ID, input)
+	if err != nil {
+		t.Fatalf("CreateComponentForItem: %v", err)
+	}
+	if result.ComponentID == 0 || result.Category != "IC" || result.Location != "" {
+		t.Fatalf("result = %+v, want category IC and empty location", result)
+	}
+
+	list, err := svc.ListComponents(ctx, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created *Component
+	for i := range list {
+		if list[i].ID == result.ComponentID {
+			created = &list[i]
+			break
+		}
+	}
+	if created == nil {
+		t.Fatal("created component not found")
+	}
+	if created.Name != input.Name || created.Footprint != input.Footprint || created.Category != "IC" ||
+		created.UnitPrice != input.UnitPrice || created.Note != input.Note || created.Location != "" ||
+		!created.NoLoss || created.Threshold != nil || len(created.AliasList) != 1 || created.AliasList[0] != "MCU" {
+		t.Fatalf("created component fields = %+v", created)
+	}
+
+	if err := svc.sql.QueryRowContext(ctx, `SELECT no_loss FROM project_items WHERE id=?`, item.ID).Scan(&rawOverride); err != nil {
+		t.Fatal(err)
+	}
+	if rawOverride.Valid {
+		t.Fatalf("item override after create = %+v, want NULL (inherit)", rawOverride)
+	}
+	detail := mustDetail(t, svc, pid)
+	bound := findItem(t, detail, "U1")
+	if bound.ComponentID == nil || *bound.ComponentID != result.ComponentID {
+		t.Fatalf("item component_id = %v, want %d", bound.ComponentID, result.ComponentID)
+	}
+	if !bound.NoLoss || bound.Needed != 1 {
+		t.Fatalf("bound item = no_loss %v needed %d, want true/1 inherited", bound.NoLoss, bound.Needed)
+	}
+
+	_, err = svc.CreateComponentForItem(ctx, pid, item.ID, ComponentInput{
+		Name: "custom stm32", Footprint: "LQFP-48", Category: "IC",
+	})
+	expectAPIError(t, err, 409, "已存在")
 }

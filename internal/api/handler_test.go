@@ -308,3 +308,148 @@ func TestAPIEndpointsAndBackup(t *testing.T) {
 		t.Fatalf("update project status = %d: %s", status, body)
 	}
 }
+
+func TestAPINoLossAndModalNewComponent(t *testing.T) {
+	srv, _ := newTestServer(t)
+	base := srv.URL
+
+	status, body := requestJSON(t, http.MethodPost, base+"/api/projects", map[string]any{
+		"name": "loss project", "board_count": 1,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create project status = %d: %s", status, body)
+	}
+	project := decode[struct {
+		ID int64 `json:"id"`
+	}](t, body)
+	projectURL := base + "/api/projects/" + strconv.FormatInt(project.ID, 10)
+
+	csv := []byte("Name,Designator,Footprint,Quantity\nWidget,W1,FP-W,1\n")
+	if status, body = requestMultipart(t, projectURL+"/bom", "bom.csv", csv); status != http.StatusOK {
+		t.Fatalf("upload bom status = %d: %s", status, body)
+	}
+	status, body = requestJSON(t, http.MethodGet, projectURL, nil)
+	if status != http.StatusOK {
+		t.Fatalf("get project status = %d: %s", status, body)
+	}
+	detail := decode[service.ProjectDetail](t, body)
+	if len(detail.Items) != 1 || detail.Items[0].Needed != 2 || detail.Items[0].NoLoss {
+		t.Fatalf("initial item = %+v, want needed 2 no_loss false", detail.Items)
+	}
+	itemURL := projectURL + "/items/" + strconv.FormatInt(detail.Items[0].ID, 10)
+
+	status, body = requestJSON(t, http.MethodPost, itemURL+"/loss", map[string]any{"no_loss": true})
+	if status != http.StatusOK {
+		t.Fatalf("set loss true status = %d: %s", status, body)
+	}
+	detail = decode[service.ProjectDetail](t, body)
+	if !detail.Items[0].NoLoss || detail.Items[0].Needed != 1 {
+		t.Fatalf("after loss true item = %+v, want no_loss true needed 1", detail.Items[0])
+	}
+
+	status, body = requestJSON(t, http.MethodPost, itemURL+"/loss", map[string]any{"no_loss": false})
+	if status != http.StatusOK {
+		t.Fatalf("set loss false status = %d: %s", status, body)
+	}
+	detail = decode[service.ProjectDetail](t, body)
+	if detail.Items[0].NoLoss || detail.Items[0].Needed != 2 {
+		t.Fatalf("after loss false item = %+v, want no_loss false needed 2", detail.Items[0])
+	}
+
+	// Invalid JSON is a 400.
+	badReq, err := http.NewRequest(http.MethodPost, itemURL+"/newcomponent", bytes.NewBufferString("{bad"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badReq.Header.Set("Content-Type", "application/json")
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badBody, _ := io.ReadAll(badResp.Body)
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid newcomponent json status = %d: %s", badResp.StatusCode, badBody)
+	}
+
+	componentPayload := map[string]any{
+		"name":       "Widget Module",
+		"footprint":  "FP-W",
+		"category":   "其他",
+		"aliases":    []string{"WM"},
+		"unit_price": 3.5,
+		"note":       "created from modal",
+		"location":   "",
+		"no_loss":    true,
+	}
+	status, body = requestJSON(t, http.MethodPost, itemURL+"/newcomponent", componentPayload)
+	if status != http.StatusCreated {
+		t.Fatalf("newcomponent status = %d: %s", status, body)
+	}
+	created := decode[service.CreatedComponentResult](t, body)
+	if created.ComponentID == 0 || created.Location != "" || created.Category != "其他" {
+		t.Fatalf("newcomponent result = %+v", created)
+	}
+
+	status, body = requestJSON(t, http.MethodGet, projectURL, nil)
+	if status != http.StatusOK {
+		t.Fatalf("get project after newcomponent status = %d: %s", status, body)
+	}
+	detail = decode[service.ProjectDetail](t, body)
+	item := detail.Items[0]
+	if item.ComponentID == nil || *item.ComponentID != created.ComponentID {
+		t.Fatalf("item component_id = %v, want %d", item.ComponentID, created.ComponentID)
+	}
+	if !item.NoLoss || item.Needed != 1 {
+		t.Fatalf("item after newcomponent = no_loss %v needed %d, want true/1", item.NoLoss, item.Needed)
+	}
+	if item.Component == nil || !item.Component.NoLoss || item.Component.Name != "Widget Module" {
+		t.Fatalf("component brief after newcomponent = %+v", item.Component)
+	}
+
+	status, body = requestJSON(t, http.MethodGet, base+"/api/components", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list components status = %d: %s", status, body)
+	}
+	components := decode[[]service.Component](t, body)
+	var stored *service.Component
+	for i := range components {
+		if components[i].ID == created.ComponentID {
+			stored = &components[i]
+			break
+		}
+	}
+	if stored == nil || stored.Location != "" || !stored.NoLoss || stored.UnitPrice != 3.5 || stored.Note != "created from modal" {
+		t.Fatalf("stored component = %+v", stored)
+	}
+
+	status, body = requestJSON(t, http.MethodPost, itemURL+"/newcomponent", map[string]any{
+		"name": "widget module", "footprint": "fp-w", "category": "其他", "location": "",
+	})
+	if status != http.StatusConflict {
+		t.Fatalf("duplicate newcomponent status = %d: %s", status, body)
+	}
+	if errBody := decode[map[string]string](t, body); errBody["detail"] == "" {
+		t.Fatalf("duplicate newcomponent body = %s", body)
+	}
+
+	// Empty body still uses the backward-compatible inferred creation path.
+	csv2 := []byte("Name,Designator,Footprint,Quantity\nLegacyPart,L1,FP-L,1\n")
+	if status, body = requestMultipart(t, projectURL+"/bom", "bom.csv", csv2); status != http.StatusOK {
+		t.Fatalf("upload second bom status = %d: %s", status, body)
+	}
+	status, body = requestJSON(t, http.MethodGet, projectURL, nil)
+	if status != http.StatusOK {
+		t.Fatalf("get project status = %d: %s", status, body)
+	}
+	detail = decode[service.ProjectDetail](t, body)
+	legacyItemURL := projectURL + "/items/" + strconv.FormatInt(detail.Items[0].ID, 10)
+	status, body = requestJSON(t, http.MethodPost, legacyItemURL+"/newcomponent", nil)
+	if status != http.StatusCreated {
+		t.Fatalf("empty-body newcomponent status = %d: %s", status, body)
+	}
+	legacy := decode[service.CreatedComponentResult](t, body)
+	if legacy.ComponentID == 0 || legacy.Location == "" || legacy.Category == "" {
+		t.Fatalf("empty-body newcomponent result = %+v", legacy)
+	}
+}

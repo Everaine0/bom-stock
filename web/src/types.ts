@@ -7,6 +7,7 @@ export interface ComponentInput {
   note: string
   location: string
   threshold: number | null
+  no_loss: boolean
 }
 
 export interface Component {
@@ -21,6 +22,7 @@ export interface Component {
   note: string
   location: string
   threshold: number | null
+  no_loss: boolean
 }
 
 export interface Settings {
@@ -85,6 +87,7 @@ export interface ComponentBrief {
   footprint: string
   qty: number
   unit_price: number
+  no_loss: boolean
 }
 
 export interface ProjectItem {
@@ -101,6 +104,8 @@ export interface ProjectItem {
   bought_cost: number
   allocated_cost: number
   shortage: number
+  no_loss: boolean
+  inferred_category: string
   component: ComponentBrief | null
 }
 
@@ -274,11 +279,6 @@ export interface StatsOverview {
 export interface BOMResult {
   matched: number
   total: number
-}
-
-export interface MissingResult {
-  created: number
-  bound: number
 }
 
 export interface RematchResult {
