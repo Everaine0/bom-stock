@@ -181,7 +181,16 @@ onMounted(() => load())
                   <td class="num">{{ fmtNum(root.board_count) }}</td>
                   <td class="num">{{ root.loss_ratio === null ? '全局' : root.loss_ratio + '%' }}</td>
                   <td class="num">{{ fmtNum(root.item_count) }}</td>
-                  <td class="num">{{ fmtMoney(root.cost_total) }}</td>
+                  <td class="num">
+                    <template v-if="root.status === 'draft' && root.estimated_cost_total > 0">
+                      预计 {{ fmtMoney(root.estimated_cost_total) }}
+                      <span class="sub">预计 {{ fmtMoney(root.estimated_cost_per_board) }}/块</span>
+                    </template>
+                    <template v-else>
+                      {{ fmtMoney(root.cost_total) }}
+                      <span class="sub">{{ fmtMoney(root.cost_per_board) }}/块</span>
+                    </template>
+                  </td>
                   <td class="small muted">{{ fmtDate(root.created_at) }}</td>
                   <td>
                     <div class="bar">
@@ -207,7 +216,16 @@ onMounted(() => load())
                   <td class="num">{{ fmtNum(child.board_count) }}</td>
                   <td class="num">{{ child.loss_ratio === null ? '全局' : child.loss_ratio + '%' }}</td>
                   <td class="num">{{ fmtNum(child.item_count) }}</td>
-                  <td class="num">{{ fmtMoney(child.cost_total) }}</td>
+                  <td class="num">
+                    <template v-if="child.status === 'draft' && child.estimated_cost_total > 0">
+                      预计 {{ fmtMoney(child.estimated_cost_total) }}
+                      <span class="sub">预计 {{ fmtMoney(child.estimated_cost_per_board) }}/块</span>
+                    </template>
+                    <template v-else>
+                      {{ fmtMoney(child.cost_total) }}
+                      <span class="sub">{{ fmtMoney(child.cost_per_board) }}/块</span>
+                    </template>
+                  </td>
                   <td class="small muted">{{ fmtDate(child.created_at) }}</td>
                   <td>
                     <div class="bar">
@@ -241,7 +259,18 @@ onMounted(() => load())
                 </span>
               </div>
               <div class="m-row"><span class="m-label">板数 / 损耗</span><span class="m-value">{{ fmtNum(root.board_count) }} / {{ root.loss_ratio === null ? '全局' : root.loss_ratio + '%' }}</span></div>
-              <div class="m-row"><span class="m-label">条目 / 成本</span><span class="m-value">{{ fmtNum(root.item_count) }} / {{ fmtMoney(root.cost_total) }}</span></div>
+              <div class="m-row">
+                <span class="m-label">条目 / 成本</span>
+                <span class="m-value">
+                  {{ fmtNum(root.item_count) }} /
+                  <template v-if="root.status === 'draft' && root.estimated_cost_total > 0">
+                    预计 {{ fmtMoney(root.estimated_cost_total) }} ({{ fmtMoney(root.estimated_cost_per_board) }}/块)
+                  </template>
+                  <template v-else>
+                    {{ fmtMoney(root.cost_total) }} ({{ fmtMoney(root.cost_per_board) }}/块)
+                  </template>
+                </span>
+              </div>
               <div class="m-actions">
                 <button class="btn sm primary" type="button" @click="openProject(root)">打开</button>
                 <button
@@ -272,7 +301,18 @@ onMounted(() => load())
                 </span>
               </div>
               <div class="m-row"><span class="m-label">板数 / 损耗</span><span class="m-value">{{ fmtNum(child.board_count) }} / {{ child.loss_ratio === null ? '全局' : child.loss_ratio + '%' }}</span></div>
-              <div class="m-row"><span class="m-label">条目 / 成本</span><span class="m-value">{{ fmtNum(child.item_count) }} / {{ fmtMoney(child.cost_total) }}</span></div>
+              <div class="m-row">
+                <span class="m-label">条目 / 成本</span>
+                <span class="m-value">
+                  {{ fmtNum(child.item_count) }} /
+                  <template v-if="child.status === 'draft' && child.estimated_cost_total > 0">
+                    预计 {{ fmtMoney(child.estimated_cost_total) }} ({{ fmtMoney(child.estimated_cost_per_board) }}/块)
+                  </template>
+                  <template v-else>
+                    {{ fmtMoney(child.cost_total) }} ({{ fmtMoney(child.cost_per_board) }}/块)
+                  </template>
+                </span>
+              </div>
               <div class="m-actions">
                 <button class="btn sm primary" type="button" @click="openProject(child)">打开</button>
                 <button v-if="child.status === 'draft'" class="btn sm danger" type="button" @click="removeProject(child)">删</button>

@@ -268,7 +268,7 @@ func TestAPIEndpointsAndBackup(t *testing.T) {
 		t.Fatalf("backup status = %d", status)
 	}
 	backup := decode[db.Backup](t, backupBody)
-	if backup.App != "bom-stock" || backup.Version != 2 || len(backup.Components) != 1 {
+	if backup.App != "bom-stock" || backup.Version != 3 || len(backup.Components) != 1 {
 		t.Fatalf("backup = app %q version %d components %d", backup.App, backup.Version, len(backup.Components))
 	}
 
@@ -324,7 +324,7 @@ func TestAPINoLossAndModalNewComponent(t *testing.T) {
 	}](t, body)
 	projectURL := base + "/api/projects/" + strconv.FormatInt(project.ID, 10)
 
-	csv := []byte("Name,Designator,Footprint,Quantity\nWidget,W1,FP-W,1\n")
+	csv := []byte("Name,Designator,Footprint,Quantity\nWidget,R1,FP-W,1\n")
 	if status, body = requestMultipart(t, projectURL+"/bom", "bom.csv", csv); status != http.StatusOK {
 		t.Fatalf("upload bom status = %d: %s", status, body)
 	}
@@ -451,5 +451,214 @@ func TestAPINoLossAndModalNewComponent(t *testing.T) {
 	legacy := decode[service.CreatedComponentResult](t, body)
 	if legacy.ComponentID == 0 || legacy.Location == "" || legacy.Category == "" {
 		t.Fatalf("empty-body newcomponent result = %+v", legacy)
+	}
+}
+
+func TestAPIProjectLossesSettingsAndComponentLossMode(t *testing.T) {
+	srv, _ := newTestServer(t)
+	base := srv.URL
+
+	status, body := requestJSON(t, http.MethodPost, base+"/api/components", map[string]any{
+		"name": "10k", "footprint": "R0603", "category": "电阻", "unit_price": 0.5, "loss_mode": "disabled",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create component status = %d: %s", status, body)
+	}
+	created := decode[struct {
+		ID int64 `json:"id"`
+	}](t, body)
+	compID := created.ID
+
+	status, body = requestJSON(t, http.MethodGet, base+"/api/components", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list components status = %d: %s", status, body)
+	}
+	comps := decode[[]service.Component](t, body)
+	if len(comps) != 1 || comps[0].LossMode != "disabled" || !comps[0].NoLoss {
+		t.Fatalf("components after disabled create = %+v", comps)
+	}
+
+	status, body = requestJSON(t, http.MethodPost, base+"/api/components", map[string]any{
+		"name": "BadMode", "loss_mode": "nope",
+	})
+	if status != http.StatusBadRequest || !bytes.Contains(body, []byte("无效的损耗策略")) {
+		t.Fatalf("bad loss_mode status = %d: %s", status, body)
+	}
+
+	status, body = requestJSON(t, http.MethodPost, base+"/api/components", map[string]any{
+		"name": "FPC-24P", "footprint": "FPC-24", "category": "连接器", "unit_price": 1.0, "loss_mode": "enabled",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create enabled component status = %d: %s", status, body)
+	}
+	status, body = requestJSON(t, http.MethodGet, base+"/api/components", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list components status = %d: %s", status, body)
+	}
+	comps = decode[[]service.Component](t, body)
+	var enabled *service.Component
+	for i := range comps {
+		if comps[i].Name == "FPC-24P" {
+			enabled = &comps[i]
+		}
+	}
+	if enabled == nil || enabled.LossMode != "enabled" || enabled.NoLoss {
+		t.Fatalf("enabled component = %+v, want enabled/effective loss", enabled)
+	}
+
+	settingsBody := func(lossCats []string) map[string]any {
+		return map[string]any{
+			"default_loss_ratio":  5,
+			"low_stock_threshold": 0,
+			"location_prefix":     map[string]string{"电阻": "R"},
+			"slots_per_box":       8,
+			"slot_digits":         2,
+			"footprint_presets":   map[string][]string{},
+			"loss_categories":     lossCats,
+		}
+	}
+	status, body = requestJSON(t, http.MethodPut, base+"/api/settings", settingsBody([]string{"电阻", "LED"}))
+	if status != http.StatusOK {
+		t.Fatalf("update settings status = %d: %s", status, body)
+	}
+	status, body = requestJSON(t, http.MethodGet, base+"/api/settings", nil)
+	if status != http.StatusOK {
+		t.Fatalf("get settings status = %d: %s", status, body)
+	}
+	settings := decode[service.Settings](t, body)
+	if len(settings.LossCategories) != 2 || settings.LossCategories[0] != "电阻" || settings.LossCategories[1] != "LED" {
+		t.Fatalf("loss_categories = %v, want [电阻 LED]", settings.LossCategories)
+	}
+
+	status, body = requestJSON(t, http.MethodPut, base+"/api/settings", settingsBody([]string{}))
+	if status != http.StatusOK {
+		t.Fatalf("update empty loss_categories status = %d: %s", status, body)
+	}
+	status, body = requestJSON(t, http.MethodGet, base+"/api/settings", nil)
+	if status != http.StatusOK {
+		t.Fatalf("get settings status = %d: %s", status, body)
+	}
+	settings = decode[service.Settings](t, body)
+	if settings.LossCategories == nil || len(settings.LossCategories) != 0 {
+		t.Fatalf("empty loss_categories = %#v, want empty array", settings.LossCategories)
+	}
+
+	// Set categories back so the 10k (电阻, loss_mode=default) incurs loss.
+	status, body = requestJSON(t, http.MethodPut, base+"/api/settings", settingsBody([]string{"电阻"}))
+	if status != http.StatusOK {
+		t.Fatalf("update categories status = %d: %s", status, body)
+	}
+	status, body = requestJSON(t, http.MethodPut, base+"/api/components/"+strconv.FormatInt(compID, 10), map[string]any{
+		"name": "10k", "footprint": "R0603", "category": "电阻", "aliases": []string{},
+		"unit_price": 0.5, "loss_mode": "default",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("update component loss_mode status = %d: %s", status, body)
+	}
+	status, body = requestJSON(t, http.MethodGet, base+"/api/components", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list components status = %d: %s", status, body)
+	}
+	comps = decode[[]service.Component](t, body)
+	if len(comps) == 0 || comps[0].LossMode != "default" || comps[0].NoLoss {
+		t.Fatalf("component after default mode update = %+v", comps)
+	}
+
+	status, body = requestJSON(t, http.MethodPost, base+"/api/components/"+strconv.FormatInt(compID, 10)+"/adjust",
+		map[string]any{"delta": 10, "note": "init"})
+	if status != http.StatusOK {
+		t.Fatalf("adjust status = %d: %s", status, body)
+	}
+
+	status, body = requestJSON(t, http.MethodPost, base+"/api/projects", map[string]any{
+		"name": "api-losses", "board_count": 1, "loss_ratio": 0,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create project status = %d: %s", status, body)
+	}
+	project := decode[struct {
+		ID int64 `json:"id"`
+	}](t, body)
+	projectURL := base + "/api/projects/" + strconv.FormatInt(project.ID, 10)
+
+	status, body = requestMultipart(t, projectURL+"/bom", "bom.csv",
+		[]byte("Name,Designator,Footprint,Quantity\n10k,R1,R0603,1\n"))
+	if status != http.StatusOK {
+		t.Fatalf("upload bom status = %d: %s", status, body)
+	}
+	status, body = requestJSON(t, http.MethodPost, projectURL+"/confirm", nil)
+	if status != http.StatusOK {
+		t.Fatalf("confirm status = %d: %s", status, body)
+	}
+
+	// Draft projects reject losses.
+	status, body = requestJSON(t, http.MethodPost, base+"/api/projects", map[string]any{
+		"name": "api-draft-loss", "board_count": 1,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create draft status = %d: %s", status, body)
+	}
+	draft := decode[struct {
+		ID int64 `json:"id"`
+	}](t, body)
+	status, body = requestJSON(t, http.MethodPost,
+		base+"/api/projects/"+strconv.FormatInt(draft.ID, 10)+"/losses",
+		map[string]any{"name": "draft", "qty": 1, "unit_price": 1})
+	if status != http.StatusBadRequest {
+		t.Fatalf("draft loss status = %d: %s", status, body)
+	}
+
+	// Add stock-backed loss via API.
+	status, body = requestJSON(t, http.MethodPost, projectURL+"/losses", map[string]any{
+		"component_id": compID, "qty": 2, "deduct_stock": true, "note": "api",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("add loss status = %d: %s", status, body)
+	}
+	detail := decode[service.ProjectDetail](t, body)
+	if len(detail.Losses) != 1 || detail.CostLosses != 1.0 || detail.Losses[0].Cost != 1.0 ||
+		detail.Losses[0].Note != "api" || !detail.Losses[0].DeductStock {
+		t.Fatalf("detail after add loss = losses %+v cost %v", detail.Losses, detail.CostLosses)
+	}
+	status, body = requestJSON(t, http.MethodGet, base+"/api/components", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list components status = %d: %s", status, body)
+	}
+	comps = decode[[]service.Component](t, body)
+	if comps[0].Qty != 7 {
+		t.Fatalf("stock after API loss = %d, want 7 (10 - 1 confirm - 2 loss)", comps[0].Qty)
+	}
+
+	// Add custom non-stock loss via API.
+	status, body = requestJSON(t, http.MethodPost, projectURL+"/losses", map[string]any{
+		"name": "运费", "qty": 1, "unit_price": 2.5,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("add custom loss status = %d: %s", status, body)
+	}
+	detail = decode[service.ProjectDetail](t, body)
+	if len(detail.Losses) != 2 || detail.CostLosses != 3.5 {
+		t.Fatalf("detail after custom loss = losses %v cost %v", detail.Losses, detail.CostLosses)
+	}
+
+	// Delete both losses via API.
+	for _, loss := range detail.Losses {
+		url := projectURL + "/losses/" + strconv.FormatInt(loss.ID, 10)
+		status, body = requestJSON(t, http.MethodDelete, url, nil)
+		if status != http.StatusOK {
+			t.Fatalf("delete loss status = %d: %s", status, body)
+		}
+		detail = decode[service.ProjectDetail](t, body)
+	}
+	if len(detail.Losses) != 0 || detail.CostLosses != 0 {
+		t.Fatalf("detail after deleting all losses = losses %v cost %v", detail.Losses, detail.CostLosses)
+	}
+	status, body = requestJSON(t, http.MethodGet, base+"/api/components", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list components status = %d: %s", status, body)
+	}
+	comps = decode[[]service.Component](t, body)
+	if comps[0].Qty != 9 {
+		t.Fatalf("stock after deleting losses = %d, want 9", comps[0].Qty)
 	}
 }

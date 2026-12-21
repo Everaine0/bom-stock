@@ -22,7 +22,8 @@ const createComponents = `CREATE TABLE IF NOT EXISTS components(
   note       TEXT NOT NULL DEFAULT '',
   location   TEXT NOT NULL DEFAULT '',
   threshold  REAL,
-  no_loss    INTEGER NOT NULL DEFAULT 0
+  no_loss    INTEGER NOT NULL DEFAULT 0,
+  loss_mode  TEXT NOT NULL DEFAULT 'default'
 )`
 
 const createStockLogs = `CREATE TABLE IF NOT EXISTS stock_logs(
@@ -81,6 +82,20 @@ const createProjectPurchases = `CREATE TABLE IF NOT EXISTS project_purchases(
   UNIQUE(project_id, kind)
 )`
 
+const createProjectLosses = `CREATE TABLE IF NOT EXISTS project_losses(
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id   INTEGER NOT NULL,
+  component_id INTEGER,
+  name         TEXT NOT NULL,
+  footprint    TEXT NOT NULL DEFAULT '',
+  qty          INTEGER NOT NULL DEFAULT 1,
+  unit_price   REAL NOT NULL DEFAULT 0,
+  cost         REAL NOT NULL DEFAULT 0,
+  deduct_stock INTEGER NOT NULL DEFAULT 0,
+  note         TEXT NOT NULL DEFAULT '',
+  created_at   TEXT NOT NULL
+)`
+
 var indexStatements = []string{
 	`CREATE INDEX IF NOT EXISTS idx_components_category ON components(category)`,
 	`CREATE INDEX IF NOT EXISTS idx_stock_logs_comp_id ON stock_logs(component_id, id DESC)`,
@@ -110,6 +125,11 @@ func (d *DB) Migrate(ctx context.Context) error {
 		}
 		if version < 2 {
 			if err := migrateV2(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if version < 3 {
+			if err := migrateV3(ctx, tx); err != nil {
 				return err
 			}
 		}
@@ -187,6 +207,39 @@ func migrateV2(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 2`); err != nil {
+		return fmt.Errorf("set user_version: %w", err)
+	}
+	return nil
+}
+
+func migrateV3(ctx context.Context, tx *sql.Tx) error {
+	exists, err := hasColumn(ctx, tx, "components", "loss_mode")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE components ADD COLUMN loss_mode TEXT NOT NULL DEFAULT 'default'`); err != nil {
+			return fmt.Errorf("add components.loss_mode: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE components SET loss_mode='disabled' WHERE no_loss=1 AND loss_mode='default'`); err != nil {
+		return fmt.Errorf("backfill loss_mode: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, createProjectLosses); err != nil {
+		return fmt.Errorf("create project_losses: %w", err)
+	}
+	for _, stmt := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_project_losses_proj ON project_losses(project_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_project_losses_comp ON project_losses(component_id)`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("create project_losses index: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO settings(key, value) VALUES('loss_categories', '["电阻","电容","LED"]')`); err != nil {
+		return fmt.Errorf("insert loss_categories setting: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 3`); err != nil {
 		return fmt.Errorf("set user_version: %w", err)
 	}
 	return nil

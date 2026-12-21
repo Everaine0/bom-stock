@@ -643,7 +643,7 @@ func TestSetItemLossOverridesComponentDefaultInDraft(t *testing.T) {
 	ctx := context.Background()
 	svc := newTestService(t)
 
-	mustCreateComponent(t, svc, "Header", "H2.0", "连接器", 0.5) // no_loss defaults false
+	mustCreateComponent(t, svc, "Header", "H2.0", "电阻", 0.5) // 电阻 incurs loss by default
 	noLossID, err := svc.CreateComponent(ctx, ComponentInput{
 		Name: "Shield", Footprint: "SMD", Category: "其他", UnitPrice: 0.2, NoLoss: true,
 	})
@@ -705,7 +705,7 @@ func TestConfirmFreezesItemNoLossAgainstComponentChanges(t *testing.T) {
 	ctx := context.Background()
 	svc := newTestService(t)
 
-	compID := mustCreateComponent(t, svc, "Relay", "DIP-8", "其他", 1.0)
+	compID := mustCreateComponent(t, svc, "Relay", "DIP-8", "电阻", 1.0)
 	if _, err := svc.AdjustStock(ctx, compID, 20, "initial"); err != nil {
 		t.Fatal(err)
 	}
@@ -879,4 +879,621 @@ func TestCreateComponentForItemUsesExplicitFieldsAndResetsOverride(t *testing.T)
 		Name: "custom stm32", Footprint: "LQFP-48", Category: "IC",
 	})
 	expectAPIError(t, err, 409, "已存在")
+}
+
+func lossFloatPtr(v float64) *float64 { return &v }
+
+func TestLossPolicyPrecedenceAndCategorySettings(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	settings, err := svc.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(settings.LossCategories, ",") != "电阻,电容,LED" {
+		t.Fatalf("default loss_categories = %v, want 电阻,电容,LED", settings.LossCategories)
+	}
+
+	mustCreateComponent(t, svc, "10k", "R0603", "电阻", 0.5)
+	mustCreateComponent(t, svc, "LM358", "SOP-8", "IC", 1.0)
+	if _, err := svc.CreateComponent(ctx, ComponentInput{
+		Name: "0.1uF", Footprint: "C0603", Category: "电容", UnitPrice: 0.2, LossMode: "disabled",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateComponent(ctx, ComponentInput{
+		Name: "FPC-24P", Footprint: "FPC-24", Category: "连接器", UnitPrice: 1.0, LossMode: "enabled",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateComponent(ctx, ComponentInput{
+		Name: "LegacyFlag", Footprint: "FP-L", Category: "其他", UnitPrice: 0.1, NoLoss: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.CreateComponent(ctx, ComponentInput{Name: "BadMode", LossMode: "bogus"})
+	expectAPIError(t, err, 400, "无效的损耗策略")
+
+	res := findComponent(t, svc, "10k")
+	if res.LossMode != "default" || res.NoLoss {
+		t.Fatalf("10k policy = mode %q no_loss %v, want default/false", res.LossMode, res.NoLoss)
+	}
+	ic := findComponent(t, svc, "LM358")
+	if ic.LossMode != "default" || !ic.NoLoss {
+		t.Fatalf("LM358 policy = mode %q no_loss %v, want default/true", ic.LossMode, ic.NoLoss)
+	}
+	capDisabled := findComponent(t, svc, "0.1uF")
+	if capDisabled.LossMode != "disabled" || !capDisabled.NoLoss {
+		t.Fatalf("0.1uF policy = mode %q no_loss %v, want disabled/true", capDisabled.LossMode, capDisabled.NoLoss)
+	}
+	connEnabled := findComponent(t, svc, "FPC-24P")
+	if connEnabled.LossMode != "enabled" || connEnabled.NoLoss {
+		t.Fatalf("FPC policy = mode %q no_loss %v, want enabled/false", connEnabled.LossMode, connEnabled.NoLoss)
+	}
+	legacy := findComponent(t, svc, "LegacyFlag")
+	if legacy.LossMode != "disabled" || !legacy.NoLoss {
+		t.Fatalf("legacy no_loss policy = mode %q no_loss %v, want disabled/true", legacy.LossMode, legacy.NoLoss)
+	}
+
+	// Empty loss_categories must be preserved rather than reset to defaults.
+	baseSettings := SettingsInput{
+		DefaultLossRatio:  5,
+		LowStockThreshold: 0,
+		LocationPrefix:    map[string]string{},
+		SlotsPerBox:       8,
+		SlotDigits:        2,
+		FootprintPresets:  map[string][]string{},
+	}
+	withEmpty := baseSettings
+	withEmpty.LossCategories = []string{}
+	if err := svc.UpdateSettings(ctx, withEmpty); err != nil {
+		t.Fatal(err)
+	}
+	settings, err = svc.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.LossCategories == nil || len(settings.LossCategories) != 0 {
+		t.Fatalf("empty loss_categories = %#v, want empty non-nil slice", settings.LossCategories)
+	}
+	if res = findComponent(t, svc, "10k"); !res.NoLoss {
+		t.Fatalf("10k with empty loss categories should be no-loss: %+v", res)
+	}
+	if connEnabled = findComponent(t, svc, "FPC-24P"); connEnabled.NoLoss {
+		t.Fatalf("explicit enabled should still incur loss with empty categories: %+v", connEnabled)
+	}
+	// Omitting loss_categories in a later update preserves the stored empty list.
+	if err := svc.UpdateSettings(ctx, baseSettings); err != nil {
+		t.Fatal(err)
+	}
+	settings, err = svc.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.LossCategories == nil || len(settings.LossCategories) != 0 {
+		t.Fatalf("omitted loss_categories reset stored value to %#v", settings.LossCategories)
+	}
+
+	// Deduplicate and trim categories.
+	withCats := baseSettings
+	withCats.LossCategories = []string{" 电阻 ", "电阻", "LED", ""}
+	if err := svc.UpdateSettings(ctx, withCats); err != nil {
+		t.Fatal(err)
+	}
+	settings, err = svc.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(settings.LossCategories, ",") != "电阻,LED" {
+		t.Fatalf("normalized loss_categories = %v, want 电阻,LED", settings.LossCategories)
+	}
+
+	// Draft/BOM precedence: BOM override > component mode > category setting.
+	resID := res.ID
+	if _, err := svc.AdjustStock(ctx, resID, 100, "init"); err != nil {
+		t.Fatal(err)
+	}
+	icID := ic.ID
+	if _, err := svc.AdjustStock(ctx, icID, 100, "init"); err != nil {
+		t.Fatal(err)
+	}
+	pid := mustCreateProject(t, svc, "policy", 1, nil, 0)
+	mustUpload(t, svc, pid, "Name,Designator,Footprint,Quantity\n10k,R1,R0603,1\nLM358,U1,SOP-8,1\n")
+	detail := mustDetail(t, svc, pid)
+	resItem := findItem(t, detail, "R1")
+	if resItem.NoLoss || resItem.Needed != 2 {
+		t.Fatalf("res draft item = no_loss %v needed %d, want false/2", resItem.NoLoss, resItem.Needed)
+	}
+	icItem := findItem(t, detail, "U1")
+	if !icItem.NoLoss || icItem.Needed != 1 {
+		t.Fatalf("ic draft item = no_loss %v needed %d, want true/1", icItem.NoLoss, icItem.Needed)
+	}
+
+	// Component mode=disabled wins over category loss and turns off loss.
+	resComp := findComponent(t, svc, "10k")
+	if err := svc.UpdateComponent(ctx, resComp.ID, ComponentInput{
+		Name: resComp.Name, Footprint: resComp.Footprint, Category: resComp.Category,
+		Aliases: resComp.AliasList, UnitPrice: resComp.UnitPrice, Note: resComp.Note,
+		Location: resComp.Location, Threshold: resComp.Threshold, LossMode: "disabled",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detail = mustDetail(t, svc, pid)
+	resItem = findItem(t, detail, "R1")
+	if !resItem.NoLoss || resItem.Needed != 1 {
+		t.Fatalf("res item after component disabled = no_loss %v needed %d, want true/1", resItem.NoLoss, resItem.Needed)
+	}
+	if resItem.Component == nil || resItem.Component.LossMode != "disabled" || !resItem.Component.NoLoss {
+		t.Fatalf("res component brief = %+v", resItem.Component)
+	}
+
+	// BOM override false wins over component disabled.
+	detail, err = svc.SetItemLoss(ctx, pid, resItem.ID, boolPtr(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resItem = findItem(t, detail, "R1")
+	if resItem.NoLoss || resItem.Needed != 2 {
+		t.Fatalf("res item after BOM false override = no_loss %v needed %d, want false/2", resItem.NoLoss, resItem.Needed)
+	}
+
+	// Component mode=enabled wins over category not in loss list.
+	icComp := findComponent(t, svc, "LM358")
+	if err := svc.UpdateComponent(ctx, icComp.ID, ComponentInput{
+		Name: icComp.Name, Footprint: icComp.Footprint, Category: icComp.Category,
+		Aliases: icComp.AliasList, UnitPrice: icComp.UnitPrice, Note: icComp.Note,
+		Location: icComp.Location, Threshold: icComp.Threshold, LossMode: "enabled",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detail = mustDetail(t, svc, pid)
+	icItem = findItem(t, detail, "U1")
+	if icItem.NoLoss || icItem.Needed != 2 {
+		t.Fatalf("ic item after component enabled = no_loss %v needed %d, want false/2", icItem.NoLoss, icItem.Needed)
+	}
+
+	// BOM override true wins over component enabled.
+	detail, err = svc.SetItemLoss(ctx, pid, icItem.ID, boolPtr(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	icItem = findItem(t, detail, "U1")
+	if !icItem.NoLoss || icItem.Needed != 1 {
+		t.Fatalf("ic item after BOM true override = no_loss %v needed %d, want true/1", icItem.NoLoss, icItem.Needed)
+	}
+
+	// Clearing overrides returns to component policy.
+	detail, err = svc.SetItemLoss(ctx, pid, resItem.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err = svc.SetItemLoss(ctx, pid, icItem.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resItem = findItem(t, detail, "R1")
+	icItem = findItem(t, detail, "U1")
+	if !resItem.NoLoss || resItem.Needed != 1 {
+		t.Fatalf("res item after clearing override = no_loss %v needed %d, want true/1", resItem.NoLoss, resItem.Needed)
+	}
+	if icItem.NoLoss || icItem.Needed != 2 {
+		t.Fatalf("ic item after clearing override = no_loss %v needed %d, want false/2", icItem.NoLoss, icItem.Needed)
+	}
+}
+
+func TestProjectExtraLossesStockAndCost(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	compID := mustCreateComponent(t, svc, "10k", "R0603", "电阻", 0.5)
+	if _, err := svc.AdjustStock(ctx, compID, 20, "initial"); err != nil {
+		t.Fatal(err)
+	}
+	zero := 0.0
+	pid := mustCreateProject(t, svc, "loss-cost", 2, &zero, 1.0)
+	mustUpload(t, svc, pid, "Name,Designator,Footprint,Quantity\n10k,R1,R0603,1\n")
+	if _, err := svc.ConfirmProject(ctx, pid); err != nil {
+		t.Fatal(err)
+	}
+	if got := findComponent(t, svc, "10k").Qty; got != 18 {
+		t.Fatalf("stock after confirm = %d, want 18", got)
+	}
+
+	detail, err := svc.AddProjectLoss(ctx, pid, ProjectLossInput{
+		ComponentID: &compID, Qty: 3, DeductStock: true, Note: "破损",
+	})
+	if err != nil {
+		t.Fatalf("add stock loss: %v", err)
+	}
+	if len(detail.Losses) != 1 {
+		t.Fatalf("losses = %+v, want 1", detail.Losses)
+	}
+	loss := detail.Losses[0]
+	if loss.ComponentID == nil || *loss.ComponentID != compID || loss.Name != "10k" || loss.Footprint != "R0603" ||
+		loss.Qty != 3 || loss.UnitPrice != 0.5 || loss.Cost != 1.5 || !loss.DeductStock || loss.Note != "破损" {
+		t.Fatalf("loss record = %+v", loss)
+	}
+	if got := findComponent(t, svc, "10k").Qty; got != 15 {
+		t.Fatalf("stock after loss = %d, want 15", got)
+	}
+	logs, err := svc.ListLogs(ctx, compID, "loss", 200, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if logs.Total != 1 || logs.Items[0].Delta != -3 || logs.Items[0].Note != "项目额外损耗：破损" ||
+		logs.Items[0].ProjectID == nil || *logs.Items[0].ProjectID != pid {
+		t.Fatalf("loss logs = %+v", logs)
+	}
+	if detail.CostComponents != 1.0 || detail.CostLosses != 1.5 || detail.CostExtra != 1.0 ||
+		detail.CostTotal != 3.5 || detail.CostPerBoard != 1.75 {
+		t.Fatalf("detail costs = components %v losses %v extra %v total %v perBoard %v",
+			detail.CostComponents, detail.CostLosses, detail.CostExtra, detail.CostTotal, detail.CostPerBoard)
+	}
+	if detail.EstimatedCostComponents != 1.0 || detail.EstimatedCostTotal != 3.5 || detail.EstimatedCostPerBoard != 1.75 {
+		t.Fatalf("detail estimated = comp %v total %v perBoard %v",
+			detail.EstimatedCostComponents, detail.EstimatedCostTotal, detail.EstimatedCostPerBoard)
+	}
+	if detail.Project.LossCost != 1.5 || detail.Project.CostTotal != 3.5 || detail.Project.CostPerBoard != 1.75 ||
+		detail.Project.EstimatedCostTotal != 3.5 || detail.Project.EstimatedCostPerBoard != 1.75 {
+		t.Fatalf("project costs = %+v", detail.Project)
+	}
+	if detail.Items[0].EstimatedCost != 1.0 {
+		t.Fatalf("in-progress item estimated_cost = %v, want 1.0", detail.Items[0].EstimatedCost)
+	}
+	member := detail.Series.Members[0]
+	if member.CostTotal != 3.5 || member.CostPerBoard != 1.75 {
+		t.Fatalf("series member = %+v, want cost 3.5 perBoard 1.75", member)
+	}
+
+	projects, err := svc.ListProjects(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed *Project
+	for i := range projects {
+		if projects[i].ID == pid {
+			listed = &projects[i]
+			break
+		}
+	}
+	if listed == nil {
+		t.Fatal("project missing from ListProjects")
+	}
+	if listed.LossCost != 1.5 || listed.CostTotal != 3.5 || listed.CostPerBoard != 1.75 ||
+		listed.EstimatedCostTotal != 3.5 || listed.EstimatedCostPerBoard != 1.75 {
+		t.Fatalf("ListProjects cost = %+v", *listed)
+	}
+
+	stats, err := svc.StatsOverview(ctx, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.CostActive != 3.5 || stats.CostCompleted != 0 || stats.Consumed != 0 {
+		t.Fatalf("in-progress stats = active %v completed %v consumed %d", stats.CostActive, stats.CostCompleted, stats.Consumed)
+	}
+
+	if _, err := svc.CompleteProject(ctx, pid); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = svc.StatsOverview(ctx, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.CostCompleted != 3.5 || stats.CostActive != 3.5 || stats.Consumed != 5 {
+		t.Fatalf("completed stats = active %v completed %v consumed %d, want 3.5/3.5/5",
+			stats.CostActive, stats.CostCompleted, stats.Consumed)
+	}
+	if len(stats.Trend) != 1 || stats.Trend[0].Cost != 3.5 {
+		t.Fatalf("monthly trend = %+v, want cost 3.5", stats.Trend)
+	}
+
+	// Custom non-stock loss on a completed project ignores deduct_stock.
+	detail, err = svc.AddProjectLoss(ctx, pid, ProjectLossInput{
+		Name: " 返工费 ", Qty: 2, UnitPrice: lossFloatPtr(1.25), DeductStock: true,
+	})
+	if err != nil {
+		t.Fatalf("add custom loss: %v", err)
+	}
+	if len(detail.Losses) != 2 {
+		t.Fatalf("losses after custom = %+v", detail.Losses)
+	}
+	custom := detail.Losses[1]
+	if custom.ComponentID != nil || custom.Name != "返工费" || custom.Qty != 2 || custom.UnitPrice != 1.25 ||
+		custom.Cost != 2.5 || custom.DeductStock {
+		t.Fatalf("custom loss = %+v", custom)
+	}
+	if got := findComponent(t, svc, "10k").Qty; got != 15 {
+		t.Fatalf("stock after custom loss = %d, want 15", got)
+	}
+	if detail.CostLosses != 4.0 || detail.CostTotal != 6.0 || detail.CostPerBoard != 3.0 {
+		t.Fatalf("costs after custom = losses %v total %v perBoard %v",
+			detail.CostLosses, detail.CostTotal, detail.CostPerBoard)
+	}
+	stats, err = svc.StatsOverview(ctx, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.CostCompleted != 6.0 || stats.Consumed != 5 {
+		t.Fatalf("stats after custom = completed %v consumed %d, want 6/5", stats.CostCompleted, stats.Consumed)
+	}
+
+	// Deleting the custom loss removes cost without touching stock.
+	customID := custom.ID
+	detail, err = svc.DeleteProjectLoss(ctx, pid, customID)
+	if err != nil {
+		t.Fatalf("delete custom loss: %v", err)
+	}
+	if len(detail.Losses) != 1 || detail.CostLosses != 1.5 || detail.CostTotal != 3.5 {
+		t.Fatalf("after deleting custom loss = %+v losses=%v total=%v", detail.Losses, detail.CostLosses, detail.CostTotal)
+	}
+	if got := findComponent(t, svc, "10k").Qty; got != 15 {
+		t.Fatalf("stock after deleting custom loss = %d, want 15", got)
+	}
+
+	// Deleting the stock-backed loss returns stock and logs a return entry.
+	stockLossID := detail.Losses[0].ID
+	detail, err = svc.DeleteProjectLoss(ctx, pid, stockLossID)
+	if err != nil {
+		t.Fatalf("delete stock loss: %v", err)
+	}
+	if len(detail.Losses) != 0 || detail.CostLosses != 0 || detail.CostTotal != 2.0 {
+		t.Fatalf("after deleting stock loss = losses %v total %v", detail.Losses, detail.CostTotal)
+	}
+	if got := findComponent(t, svc, "10k").Qty; got != 18 {
+		t.Fatalf("stock after deleting stock loss = %d, want 18", got)
+	}
+	returnLogs, err := svc.ListLogs(ctx, compID, "return", 200, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if returnLogs.Total != 1 || returnLogs.Items[0].Delta != 3 || returnLogs.Items[0].Note != "撤销额外损耗退回" {
+		t.Fatalf("return logs = %+v", returnLogs)
+	}
+	stats, err = svc.StatsOverview(ctx, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.CostCompleted != 2.0 || stats.Consumed != 2 {
+		t.Fatalf("stats after deletes = completed %v consumed %d, want 2/2", stats.CostCompleted, stats.Consumed)
+	}
+}
+
+func TestProjectExtraLossValidationAndLifecycle(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	compID := mustCreateComponent(t, svc, "10k", "R0603", "电阻", 0.5)
+	if _, err := svc.AdjustStock(ctx, compID, 10, "initial"); err != nil {
+		t.Fatal(err)
+	}
+
+	draftID := mustCreateProject(t, svc, "draft-loss", 1, nil, 0)
+	_, err := svc.AddProjectLoss(ctx, draftID, ProjectLossInput{Name: "draft", Qty: 1, UnitPrice: lossFloatPtr(1)})
+	expectAPIError(t, err, 400, "草稿")
+
+	zero := 0.0
+	pid := mustCreateProject(t, svc, "loss-validation", 1, &zero, 0)
+	mustUpload(t, svc, pid, "Name,Designator,Footprint,Quantity\n10k,R1,R0603,1\n")
+	if _, err := svc.ConfirmProject(ctx, pid); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = svc.AddProjectLoss(ctx, pid, ProjectLossInput{ComponentID: &compID, Qty: 0, DeductStock: true})
+	expectAPIError(t, err, 400, "数量需要为正数")
+	_, err = svc.AddProjectLoss(ctx, pid, ProjectLossInput{ComponentID: &compID, Qty: 1, Cost: lossFloatPtr(-1)})
+	expectAPIError(t, err, 400, "费用不能为负数")
+	_, err = svc.AddProjectLoss(ctx, pid, ProjectLossInput{ComponentID: &compID, Qty: 1, UnitPrice: lossFloatPtr(-1)})
+	expectAPIError(t, err, 400, "单价不能为负数")
+	missing := int64(99999)
+	_, err = svc.AddProjectLoss(ctx, pid, ProjectLossInput{ComponentID: &missing, Qty: 1})
+	expectAPIError(t, err, 404, "元件不存在")
+	_, err = svc.AddProjectLoss(ctx, pid, ProjectLossInput{Qty: 1, UnitPrice: lossFloatPtr(1)})
+	expectAPIError(t, err, 400, "损耗名称不能为空")
+	_, err = svc.AddProjectLoss(ctx, pid, ProjectLossInput{Name: "x", Qty: 1, Cost: lossFloatPtr(-1)})
+	expectAPIError(t, err, 400, "费用不能为负数")
+	_, err = svc.AddProjectLoss(ctx, pid, ProjectLossInput{Name: "x", Qty: 1, UnitPrice: lossFloatPtr(-1)})
+	expectAPIError(t, err, 400, "单价不能为负数")
+
+	// Insufficient stock is rejected with the helpful message.
+	_, err = svc.AddProjectLoss(ctx, pid, ProjectLossInput{ComponentID: &compID, Qty: 100, DeductStock: true})
+	expectAPIError(t, err, 400, "库存不足")
+	expectAPIError(t, err, 400, "当前仅 9")
+	expectAPIError(t, err, 400, "可取消勾选「扣减库存」")
+
+	// Same quantity with deduct_stock=false is allowed and records cost only.
+	detail, err := svc.AddProjectLoss(ctx, pid, ProjectLossInput{
+		ComponentID: &compID, Qty: 100, Cost: lossFloatPtr(20), DeductStock: false,
+	})
+	if err != nil {
+		t.Fatalf("deduct_stock=false loss: %v", err)
+	}
+	if len(detail.Losses) != 1 || detail.Losses[0].DeductStock || detail.Losses[0].Cost != 20 ||
+		detail.Losses[0].UnitPrice != 0.2 {
+		t.Fatalf("non-deduct loss = %+v", detail.Losses)
+	}
+	if got := findComponent(t, svc, "10k").Qty; got != 9 {
+		t.Fatalf("stock after non-deduct loss = %d, want 9", got)
+	}
+	if logs, err := svc.ListLogs(ctx, compID, "loss", 200, 0); err != nil || logs.Total != 0 {
+		t.Fatalf("unexpected loss logs for non-deduct loss: %+v err %v", logs, err)
+	}
+	if _, err := svc.DeleteProjectLoss(ctx, pid, detail.Losses[0].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cost-only component loss deducts stock and computes unit price.
+	detail, err = svc.AddProjectLoss(ctx, pid, ProjectLossInput{
+		ComponentID: &compID, Qty: 2, Cost: lossFloatPtr(3), DeductStock: true,
+	})
+	if err != nil {
+		t.Fatalf("cost-only stock loss: %v", err)
+	}
+	if detail.Losses[0].Cost != 3 || detail.Losses[0].UnitPrice != 1.5 {
+		t.Fatalf("cost-only loss = %+v", detail.Losses[0])
+	}
+	if got := findComponent(t, svc, "10k").Qty; got != 7 {
+		t.Fatalf("stock after cost-only loss = %d, want 7", got)
+	}
+	detail, err = svc.DeleteProjectLoss(ctx, pid, detail.Losses[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := findComponent(t, svc, "10k").Qty; got != 9 {
+		t.Fatalf("stock after deleting stock-backed loss = %d, want 9", got)
+	}
+	_, err = svc.DeleteProjectLoss(ctx, pid, 99999)
+	expectAPIError(t, err, 404, "额外损耗记录不存在")
+
+	// CloseProject returns both occupied BOM stock and stock-backed loss stock.
+	detail, err = svc.AddProjectLoss(ctx, pid, ProjectLossInput{ComponentID: &compID, Qty: 2, DeductStock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := findComponent(t, svc, "10k").Qty; got != 7 {
+		t.Fatalf("stock before close = %d, want 7", got)
+	}
+	if err := svc.CloseProject(ctx, pid); err != nil {
+		t.Fatalf("close project: %v", err)
+	}
+	if got := findComponent(t, svc, "10k").Qty; got != 10 {
+		t.Fatalf("stock after close = %d, want 10", got)
+	}
+	returnLogs, err := svc.ListLogs(ctx, compID, "return", 200, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := map[string]bool{}
+	for _, l := range returnLogs.Items {
+		notes[l.Note] = true
+	}
+	if !notes["撤销额外损耗退回"] || !notes["项目关闭退回"] || !notes["项目关闭退回额外损耗"] {
+		t.Fatalf("return log notes = %v", notes)
+	}
+
+	// CloneProject must not copy project_losses.
+	pid2 := mustCreateProject(t, svc, "loss-clone", 1, &zero, 0)
+	mustUpload(t, svc, pid2, "Name,Designator,Footprint,Quantity\n10k,R1,R0603,1\n")
+	if _, err := svc.ConfirmProject(ctx, pid2); err != nil {
+		t.Fatal(err)
+	}
+	detail, err = svc.AddProjectLoss(ctx, pid2, ProjectLossInput{Name: "clone-fee", Qty: 1, UnitPrice: lossFloatPtr(2)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Losses) != 1 || detail.CostLosses != 2 {
+		t.Fatalf("pid2 losses = %+v cost %v", detail.Losses, detail.CostLosses)
+	}
+	if _, err := svc.CompleteProject(ctx, pid2); err != nil {
+		t.Fatal(err)
+	}
+	cloneID, _, err := svc.CloneProject(ctx, pid2, CloneInput{BoardCount: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloned := mustDetail(t, svc, cloneID)
+	if len(cloned.Losses) != 0 || cloned.CostLosses != 0 {
+		t.Fatalf("cloned project copied losses: %+v cost %v", cloned.Losses, cloned.CostLosses)
+	}
+	original := mustDetail(t, svc, pid2)
+	if len(original.Losses) != 1 || original.CostLosses != 2 {
+		t.Fatalf("original losses changed by clone: %+v", original.Losses)
+	}
+
+	// DeleteComponent nullifies project_losses.component_id without deleting cost.
+	detail, err = svc.AddProjectLoss(ctx, pid2, ProjectLossInput{ComponentID: &compID, Qty: 1, DeductStock: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Losses) != 2 || detail.CostLosses != 2.5 {
+		t.Fatalf("losses before delete component = %+v cost %v", detail.Losses, detail.CostLosses)
+	}
+	if _, err := svc.DeleteComponent(ctx, compID); err != nil {
+		t.Fatal(err)
+	}
+	afterDelete := mustDetail(t, svc, pid2)
+	if len(afterDelete.Losses) != 2 || afterDelete.CostLosses != 2.5 {
+		t.Fatalf("losses after delete component = %+v cost %v, want preserved 2/2.5",
+			afterDelete.Losses, afterDelete.CostLosses)
+	}
+	var compLoss *ProjectLoss
+	for i := range afterDelete.Losses {
+		if afterDelete.Losses[i].Name == "10k" {
+			compLoss = &afterDelete.Losses[i]
+		}
+	}
+	if compLoss == nil || compLoss.ComponentID != nil || compLoss.Cost != 0.5 {
+		t.Fatalf("component loss after delete component = %+v, want component_id nil cost 0.5", compLoss)
+	}
+}
+
+func TestDraftEstimatedCostAndPerBoardCost(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	resID := mustCreateComponent(t, svc, "10k", "R0603", "电阻", 0.5)
+	icID := mustCreateComponent(t, svc, "LM358", "SOP-8", "IC", 2.0)
+	for _, id := range []int64{resID, icID} {
+		if _, err := svc.AdjustStock(ctx, id, 100, "init"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pid := mustCreateProject(t, svc, "draft-estimate", 4, nil, 1.0)
+	upload := mustUpload(t, svc, pid, "Name,Designator,Footprint,Quantity\n10k,R1,R0603,2\nLM358,U1,SOP-8,1\n0.1u,C1,C0603,1\n")
+	if upload.Matched != 2 || upload.Total != 3 {
+		t.Fatalf("upload = %+v, want matched 2 total 3", upload)
+	}
+	detail := mustDetail(t, svc, pid)
+
+	resItem := findItem(t, detail, "R1")
+	if resItem.NoLoss || resItem.Needed != 9 || resItem.EstimatedCost != 4.5 {
+		t.Fatalf("10k draft item = no_loss %v needed %d est %v, want false/9/4.5",
+			resItem.NoLoss, resItem.Needed, resItem.EstimatedCost)
+	}
+	icItem := findItem(t, detail, "U1")
+	if !icItem.NoLoss || icItem.Needed != 4 || icItem.EstimatedCost != 8.0 {
+		t.Fatalf("LM358 draft item = no_loss %v needed %d est %v, want true/4/8",
+			icItem.NoLoss, icItem.Needed, icItem.EstimatedCost)
+	}
+	unbound := findItem(t, detail, "C1")
+	if unbound.InferredCategory != "电容" || unbound.NoLoss || unbound.Needed != 5 || unbound.EstimatedCost != 0 {
+		t.Fatalf("unbound draft item = inferred %q no_loss %v needed %d est %v, want 电容/false/5/0",
+			unbound.InferredCategory, unbound.NoLoss, unbound.Needed, unbound.EstimatedCost)
+	}
+	if detail.CostComponents != 0 || detail.CostLosses != 0 || detail.CostExtra != 1.0 ||
+		detail.CostTotal != 1.0 || detail.CostPerBoard != 0.25 {
+		t.Fatalf("draft costs = components %v losses %v extra %v total %v perBoard %v",
+			detail.CostComponents, detail.CostLosses, detail.CostExtra, detail.CostTotal, detail.CostPerBoard)
+	}
+	if detail.EstimatedCostComponents != 12.5 || detail.EstimatedCostTotal != 13.5 || detail.EstimatedCostPerBoard != 3.38 {
+		t.Fatalf("draft estimates = components %v total %v perBoard %v, want 12.5/13.5/3.38",
+			detail.EstimatedCostComponents, detail.EstimatedCostTotal, detail.EstimatedCostPerBoard)
+	}
+	if detail.Project.EstimatedCostTotal != 13.5 || detail.Project.EstimatedCostPerBoard != 3.38 ||
+		detail.Project.CostTotal != 1.0 || detail.Project.CostPerBoard != 0.25 {
+		t.Fatalf("draft project fields = %+v", detail.Project)
+	}
+	member := detail.Series.Members[0]
+	if member.CostTotal != 1.0 || member.CostPerBoard != 0.25 {
+		t.Fatalf("draft series member = %+v, want cost 1 perBoard .25", member)
+	}
+
+	projects, err := svc.ListProjects(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed *Project
+	for i := range projects {
+		if projects[i].ID == pid {
+			listed = &projects[i]
+			break
+		}
+	}
+	if listed == nil {
+		t.Fatal("draft project missing from ListProjects")
+	}
+	if listed.EstimatedCostTotal != 13.5 || listed.EstimatedCostPerBoard != 3.38 ||
+		listed.CostTotal != 1.0 || listed.CostPerBoard != 0.25 || listed.LossCost != 0 {
+		t.Fatalf("ListProjects draft = %+v", *listed)
+	}
 }

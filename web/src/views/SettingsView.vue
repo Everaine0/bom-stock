@@ -20,6 +20,7 @@ const form = reactive({
 
 const prefixes = ref<Record<string, string>>({})
 const presetsText = ref<Record<string, string>>({})
+const lossCategories = ref<string[]>([])
 
 const categories = computed(() => settings.value?.categories ?? [])
 
@@ -47,6 +48,7 @@ async function load(): Promise<void> {
     }
     prefixes.value = nextPrefixes
     presetsText.value = nextPresets
+    lossCategories.value = [...(loaded.loss_categories ?? [])]
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -65,6 +67,7 @@ async function save(): Promise<void> {
       location_prefix: {},
       // Always send every category, including an explicit [] for cleared presets.
       footprint_presets: {},
+      loss_categories: categories.value.filter((category) => lossCategories.value.includes(category)),
     }
     for (const category of categories.value) {
       const prefix = (prefixes.value[category] ?? '').trim()
@@ -110,6 +113,23 @@ onMounted(() => load())
             <small class="muted">（元件未单独设阈值时用此值：绿 &gt; 阈值 / 黄 ≤ 阈值 / 红 = 0）</small>
             <input v-model.number="form.lowStock" type="number" min="0" step="1" />
           </label>
+        </div>
+        <div class="loss-cat-field">
+          默认启用损耗的类别
+          <div class="cat-check-grid">
+            <label
+              v-for="category in categories"
+              :key="`loss-${category}`"
+              class="cat-check-item"
+              :class="{ active: lossCategories.includes(category) }"
+            >
+              <input v-model="lossCategories" type="checkbox" :value="category" />
+              <span>{{ category }}</span>
+            </label>
+          </div>
+          <small class="muted">
+            仅勾选类别的元件在项目中默认计入损耗，其余类别默认免损耗（可在元件库或项目 BOM 中单独切换）。
+          </small>
         </div>
       </div>
 

@@ -314,7 +314,8 @@ onBeforeUnmount(() => {
                   <span v-if="statusLabel(component)" class="tag" :class="statusTag(component)" style="margin-left: 6px">
                     {{ statusLabel(component) }}
                   </span>
-                  <span v-if="component.no_loss" class="tag blue" style="margin-left: 6px">免损耗</span>
+                  <span v-if="component.loss_mode === 'enabled'" class="tag org" style="margin-left: 6px">计损耗</span>
+                  <span v-else-if="component.loss_mode === 'disabled'" class="tag blue" style="margin-left: 6px">免损耗</span>
                 </td>
                 <td>{{ component.footprint || '—' }}</td>
                 <td><span class="tag">{{ component.category }}</span></td>
@@ -354,8 +355,13 @@ onBeforeUnmount(() => {
                 <div class="m-title" :style="{ color: statusColor(component) }">{{ component.name }}</div>
                 <div class="m-sub">{{ component.footprint || '无封装' }} · {{ component.category }}</div>
               </div>
-              <div v-if="component.no_loss || statusLabel(component)" class="bar" style="gap: 6px; justify-content: flex-end">
-                <span v-if="component.no_loss" class="tag blue">免损耗</span>
+              <div
+                v-if="component.loss_mode !== 'default' || statusLabel(component)"
+                class="bar"
+                style="gap: 6px; justify-content: flex-end"
+              >
+                <span v-if="component.loss_mode === 'enabled'" class="tag org">计损耗</span>
+                <span v-else-if="component.loss_mode === 'disabled'" class="tag blue">免损耗</span>
                 <span v-if="statusLabel(component)" class="tag" :class="statusTag(component)">
                   {{ statusLabel(component) }}
                 </span>

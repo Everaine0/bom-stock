@@ -66,6 +66,8 @@ func (h *Handler) routes() {
 	h.mux.HandleFunc("POST /api/projects/{id}/clone", h.cloneProject)
 	h.mux.HandleFunc("POST /api/projects/{id}/revenue", h.setRevenue)
 	h.mux.HandleFunc("POST /api/projects/{id}/purchases", h.saveProjectPurchase)
+	h.mux.HandleFunc("POST /api/projects/{id}/losses", h.addProjectLoss)
+	h.mux.HandleFunc("DELETE /api/projects/{id}/losses/{lid}", h.deleteProjectLoss)
 
 	h.mux.HandleFunc("GET /api/purchases", h.listPurchases)
 	h.mux.HandleFunc("GET /api/purchases/pending", h.listPendingPurchases)
@@ -583,6 +585,40 @@ func (h *Handler) saveProjectPurchase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail, err := h.svc.SaveProjectPurchase(r.Context(), id, in)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
+func (h *Handler) addProjectLoss(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	var in service.ProjectLossInput
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	detail, err := h.svc.AddProjectLoss(r.Context(), id, in)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, detail)
+}
+
+func (h *Handler) deleteProjectLoss(w http.ResponseWriter, r *http.Request) {
+	pid, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	lid, ok := pathID(w, r, "lid")
+	if !ok {
+		return
+	}
+	detail, err := h.svc.DeleteProjectLoss(r.Context(), pid, lid)
 	if err != nil {
 		handleError(w, err)
 		return

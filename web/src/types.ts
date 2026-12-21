@@ -1,3 +1,5 @@
+export type LossMode = 'default' | 'enabled' | 'disabled'
+
 export interface ComponentInput {
   name: string
   footprint: string
@@ -7,7 +9,8 @@ export interface ComponentInput {
   note: string
   location: string
   threshold: number | null
-  no_loss: boolean
+  no_loss?: boolean
+  loss_mode: LossMode
 }
 
 export interface Component {
@@ -23,6 +26,7 @@ export interface Component {
   location: string
   threshold: number | null
   no_loss: boolean
+  loss_mode: LossMode
 }
 
 export interface Settings {
@@ -33,6 +37,7 @@ export interface Settings {
   slot_digits: number
   footprint_presets: Record<string, string[]>
   categories: string[]
+  loss_categories: string[]
 }
 
 export interface SettingsInput {
@@ -42,6 +47,7 @@ export interface SettingsInput {
   slots_per_box: number
   slot_digits: number
   footprint_presets: Record<string, string[]>
+  loss_categories: string[]
 }
 
 export interface ProjectInput {
@@ -76,7 +82,11 @@ export interface Project {
   parent_project_id: number | null
   allocated_cost: number
   purchase_cost: number
+  loss_cost: number
   cost_total: number
+  cost_per_board: number
+  estimated_cost_total: number
+  estimated_cost_per_board: number
   item_count: number
   series_count: number
 }
@@ -85,9 +95,11 @@ export interface ComponentBrief {
   id: number
   name: string
   footprint: string
+  category: string
   qty: number
   unit_price: number
   no_loss: boolean
+  loss_mode: LossMode
 }
 
 export interface ProjectItem {
@@ -103,6 +115,7 @@ export interface ProjectItem {
   bought: number
   bought_cost: number
   allocated_cost: number
+  estimated_cost: number
   shortage: number
   no_loss: boolean
   inferred_category: string
@@ -131,6 +144,7 @@ export interface SeriesMember {
   status: string
   board_count: number
   cost_total: number
+  cost_per_board: number
   revenue: number | null
 }
 
@@ -142,16 +156,47 @@ export interface ProjectSeries {
   total_profit: number
 }
 
+export interface ProjectLoss {
+  id: number
+  project_id: number
+  component_id: number | null
+  name: string
+  footprint: string
+  qty: number
+  unit_price: number
+  cost: number
+  deduct_stock: boolean
+  note: string
+  created_at: string
+}
+
+export interface ProjectLossInput {
+  component_id?: number | null
+  name?: string
+  footprint?: string
+  qty: number
+  unit_price?: number | null
+  cost?: number | null
+  deduct_stock: boolean
+  note: string
+}
+
 export interface ProjectDetail {
   project: Project
   items: ProjectItem[]
   purchases: ProjectPurchase[]
   pending_purchases: PendingPurchase[]
+  losses: ProjectLoss[]
   series: ProjectSeries
   cost_components: number
   cost_bought: number
+  cost_losses: number
   cost_extra: number
   cost_total: number
+  cost_per_board: number
+  estimated_cost_components: number
+  estimated_cost_total: number
+  estimated_cost_per_board: number
   shortage_total: number
 }
 

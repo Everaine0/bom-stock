@@ -408,6 +408,21 @@ a.link:hover { text-decoration: underline; }
 .fp-item { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 10px; align-items: start; }
 .fp-item .pref-k { color: var(--muted); font-size: 13px; text-align: right; padding-top: 8px; white-space: nowrap; }
 .fp-item textarea { resize: vertical; min-height: 54px; }
+.loss-cat-field { margin-bottom: 13px; font-size: 13px; color: var(--muted); }
+.cat-check-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 6px; }
+.cat-check-item {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px; border: 1px solid var(--line); border-radius: 99px;
+  background: var(--panel2); color: var(--muted); font-size: 12.5px;
+  cursor: pointer; user-select: none; white-space: nowrap; max-width: 100%;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.cat-check-item:hover { border-color: var(--accent); }
+.cat-check-item input { width: auto; margin: 0; accent-color: var(--accent); }
+.cat-check-item.active {
+  border-color: var(--accent); background: var(--accent-soft); color: var(--accent);
+  font-weight: 600;
+}
 @media (max-width: 640px) {
   .fp-grid { grid-template-columns: 1fr; }
   .pfx-grid { grid-template-columns: 1fr; }

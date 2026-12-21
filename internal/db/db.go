@@ -14,7 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 2
+const schemaVersion = 3
 
 // DB is the SQLite-backed store.
 type DB struct {
@@ -68,6 +68,7 @@ type Component struct {
 	Location  string   `json:"location"`
 	Threshold *float64 `json:"threshold"`
 	NoLoss    BoolInt  `json:"no_loss"`
+	LossMode  string   `json:"loss_mode,omitempty"`
 }
 
 // StockLog is a stock_logs table row.
@@ -129,7 +130,22 @@ type ProjectPurchase struct {
 	CreatedAt string  `json:"created_at"`
 }
 
-// Backup is the JSON backup document (v1 legacy and v2 current).
+// ProjectLoss is a project_losses table row.
+type ProjectLoss struct {
+	ID          int64   `json:"id"`
+	ProjectID   int64   `json:"project_id"`
+	ComponentID *int64  `json:"component_id"`
+	Name        string  `json:"name"`
+	Footprint   string  `json:"footprint"`
+	Qty         int     `json:"qty"`
+	UnitPrice   float64 `json:"unit_price"`
+	Cost        float64 `json:"cost"`
+	DeductStock BoolInt `json:"deduct_stock"`
+	Note        string  `json:"note"`
+	CreatedAt   string  `json:"created_at"`
+}
+
+// Backup is the JSON backup document (v1 legacy, v2, and v3 current).
 type Backup struct {
 	App              string            `json:"app"`
 	Version          int               `json:"version"`
@@ -140,6 +156,7 @@ type Backup struct {
 	Projects         []Project         `json:"projects"`
 	ProjectItems     []ProjectItem     `json:"project_items"`
 	ProjectPurchases []ProjectPurchase `json:"project_purchases"`
+	ProjectLosses    []ProjectLoss     `json:"project_losses,omitempty"`
 }
 
 // Open opens (and creates/migrates) the SQLite database.
@@ -224,6 +241,7 @@ func (d *DB) DumpAll(ctx context.Context) (*Backup, error) {
 		Projects:         []Project{},
 		ProjectItems:     []ProjectItem{},
 		ProjectPurchases: []ProjectPurchase{},
+		ProjectLosses:    []ProjectLoss{},
 	}
 	var err error
 	if b.Settings, err = dumpRows(ctx, d, `SELECT key, value FROM settings ORDER BY key`, func(r *sql.Rows) (Setting, error) {
@@ -233,7 +251,7 @@ func (d *DB) DumpAll(ctx context.Context) (*Backup, error) {
 	}); err != nil {
 		return nil, err
 	}
-	componentCols := `id, name, footprint, category, aliases, qty, unit_price, note, location, threshold, no_loss`
+	componentCols := `id, name, footprint, category, aliases, qty, unit_price, note, location, threshold, no_loss, loss_mode`
 	if b.Components, err = dumpRows(ctx, d, `SELECT `+componentCols+` FROM components ORDER BY id`, scanComponent); err != nil {
 		return nil, err
 	}
@@ -249,6 +267,9 @@ func (d *DB) DumpAll(ctx context.Context) (*Backup, error) {
 	if b.ProjectPurchases, err = dumpRows(ctx, d, `SELECT id, project_id, kind, qty, cost, note, created_at FROM project_purchases ORDER BY id`, scanProjectPurchase); err != nil {
 		return nil, err
 	}
+	if b.ProjectLosses, err = dumpRows(ctx, d, `SELECT id, project_id, component_id, name, footprint, qty, unit_price, cost, deduct_stock, note, created_at FROM project_losses ORDER BY id`, scanProjectLoss); err != nil {
+		return nil, err
+	}
 	return b, nil
 }
 
@@ -261,7 +282,7 @@ const projectItemCols = `id, project_id, component_id, name, footprint, designat
 func scanComponent(r *sql.Rows) (Component, error) {
 	var c Component
 	var threshold sql.NullFloat64
-	err := r.Scan(&c.ID, &c.Name, &c.Footprint, &c.Category, &c.Aliases, &c.Qty, &c.UnitPrice, &c.Note, &c.Location, &threshold, &c.NoLoss)
+	err := r.Scan(&c.ID, &c.Name, &c.Footprint, &c.Category, &c.Aliases, &c.Qty, &c.UnitPrice, &c.Note, &c.Location, &threshold, &c.NoLoss, &c.LossMode)
 	if threshold.Valid {
 		v := threshold.Float64
 		c.Threshold = &v
@@ -333,10 +354,21 @@ func scanProjectPurchase(r *sql.Rows) (ProjectPurchase, error) {
 	return x, err
 }
 
-// RestoreAll replaces all data with a backup (v1 or v2).
+func scanProjectLoss(r *sql.Rows) (ProjectLoss, error) {
+	var x ProjectLoss
+	var componentID sql.NullInt64
+	err := r.Scan(&x.ID, &x.ProjectID, &componentID, &x.Name, &x.Footprint, &x.Qty, &x.UnitPrice, &x.Cost, &x.DeductStock, &x.Note, &x.CreatedAt)
+	if componentID.Valid {
+		v := componentID.Int64
+		x.ComponentID = &v
+	}
+	return x, err
+}
+
+// RestoreAll replaces all data with a backup (v1, v2, or v3).
 func (d *DB) RestoreAll(ctx context.Context, b *Backup) error {
 	return d.Tx(ctx, func(tx *sql.Tx) error {
-		for _, table := range []string{"project_items", "project_purchases", "projects", "stock_logs", "components", "settings"} {
+		for _, table := range []string{"project_losses", "project_items", "project_purchases", "projects", "stock_logs", "components", "settings"} {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
 				return err
 			}
@@ -350,9 +382,17 @@ func (d *DB) RestoreAll(ctx context.Context, b *Backup) error {
 			}
 		}
 		for _, c := range b.Components {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO components(id, name, footprint, category, aliases, qty, unit_price, note, location, threshold, no_loss)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				c.ID, c.Name, c.Footprint, c.Category, c.Aliases, c.Qty, c.UnitPrice, c.Note, c.Location, c.Threshold, c.NoLoss.Int()); err != nil {
+			lossMode := c.LossMode
+			if lossMode == "" {
+				if c.NoLoss.Int() != 0 {
+					lossMode = "disabled"
+				} else {
+					lossMode = "default"
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO components(id, name, footprint, category, aliases, qty, unit_price, note, location, threshold, no_loss, loss_mode)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				c.ID, c.Name, c.Footprint, c.Category, c.Aliases, c.Qty, c.UnitPrice, c.Note, c.Location, c.Threshold, c.NoLoss.Int(), lossMode); err != nil {
 				return err
 			}
 		}
@@ -389,6 +429,13 @@ func (d *DB) RestoreAll(ctx context.Context, b *Backup) error {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO project_purchases(id, project_id, kind, qty, cost, note, created_at)
 				VALUES(?, ?, ?, ?, ?, ?, ?)`,
 				x.ID, x.ProjectID, x.Kind, x.Qty, x.Cost, x.Note, x.CreatedAt); err != nil {
+				return err
+			}
+		}
+		for _, x := range b.ProjectLosses {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO project_losses(id, project_id, component_id, name, footprint, qty, unit_price, cost, deduct_stock, note, created_at)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				x.ID, x.ProjectID, x.ComponentID, x.Name, x.Footprint, x.Qty, x.UnitPrice, x.Cost, x.DeductStock.Int(), x.Note, x.CreatedAt); err != nil {
 				return err
 			}
 		}

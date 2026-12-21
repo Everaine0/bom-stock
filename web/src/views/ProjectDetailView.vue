@@ -13,10 +13,13 @@ import type {
   Component,
   ComponentInput,
   CreatedComponentResult,
+  LossMode,
   Project,
   ProjectDetail,
   ProjectInput,
   ProjectItem,
+  ProjectLoss,
+  ProjectLossInput,
   RematchResult,
   Settings,
 } from '../types'
@@ -24,6 +27,7 @@ import {
   fmtDate,
   fmtMoney,
   fmtNum,
+  fmtUnitPrice,
   projectStatusName,
   projectStatusTag,
 } from '../utils/format'
@@ -102,6 +106,14 @@ function applyDetail(value: ProjectDetail): void {
   detail.value = value
 }
 
+async function refreshComponents(): Promise<void> {
+  try {
+    components.value = await api.get<Component[]>('/components')
+  } catch {
+    /* silent: detail already updated */
+  }
+}
+
 /* ------------------------------------------------------------ BOM upload */
 function pickBom(): void {
   bomInput.value?.click()
@@ -159,12 +171,19 @@ const newCompTarget = ref<ProjectItem | null>(null)
 const newCompPrefill = computed<ComponentPrefill | null>(() => {
   const item = newCompTarget.value
   if (!item) return null
+  const inferredCat = item.inferred_category || '其他'
+  const catDefaultLoss = settings.value?.loss_categories?.includes(inferredCat) ?? false
+  let lossMode: LossMode
+  if (!item.no_loss === catDefaultLoss) lossMode = 'default'
+  else if (!item.no_loss) lossMode = 'enabled'
+  else lossMode = 'disabled'
   return {
     name: item.name,
     footprint: item.footprint,
-    category: item.inferred_category || '其他',
+    category: inferredCat,
     note: '',
     no_loss: item.no_loss,
+    loss_mode: lossMode,
   }
 })
 
@@ -324,6 +343,106 @@ async function saveExtra(): Promise<void> {
   })
   applyDetail(result)
   toast('已记录采购成本')
+}
+
+/* ------------------------------------------------------------ extra losses */
+const lossOpen = ref(false)
+const lossMode = ref<'component' | 'custom'>('component')
+const lossSearch = ref('')
+const lossComponentId = ref<number | null>(null)
+const lossQty = ref<number | ''>(1)
+const lossUnitPrice = ref<number | ''>('')
+const lossDeductStock = ref(true)
+const lossCost = ref<number | ''>('')
+const lossName = ref('')
+const lossNote = ref('')
+
+const lossSelectedComponent = computed(
+  () => components.value.find((component) => component.id === lossComponentId.value) ?? null,
+)
+const lossComponentList = computed(() => {
+  const needle = lossSearch.value.trim().toLowerCase()
+  if (!needle) return components.value
+  return components.value.filter((component) =>
+    [component.name, component.footprint, component.category, component.aliases, component.alias_list.join(' ')]
+      .join(' ')
+      .toLowerCase()
+      .includes(needle),
+  )
+})
+const lossSubtotal = computed(
+  () => Math.max(0, Number(lossQty.value || 0)) * Math.max(0, Number(lossUnitPrice.value || 0)),
+)
+
+function selectLossComponent(component: Component): void {
+  lossComponentId.value = component.id
+  lossUnitPrice.value = component.unit_price
+}
+
+function openLossModal(componentId?: number | null): void {
+  lossMode.value = 'component'
+  lossSearch.value = ''
+  lossQty.value = 1
+  lossDeductStock.value = true
+  lossCost.value = ''
+  lossName.value = ''
+  lossNote.value = ''
+  lossUnitPrice.value = ''
+  const selected =
+    componentId !== null && componentId !== undefined
+      ? components.value.find((component) => component.id === componentId) ?? null
+      : null
+  lossComponentId.value = selected?.id ?? null
+  if (selected) lossUnitPrice.value = selected.unit_price
+  lossOpen.value = true
+}
+
+async function saveLoss(): Promise<void> {
+  const qty = Math.floor(Number(lossQty.value || 0))
+  if (qty <= 0) throw new Error('数量需要为正数')
+  const payload: ProjectLossInput = {
+    qty,
+    deduct_stock: false,
+    note: lossNote.value.trim(),
+  }
+  if (lossMode.value === 'component') {
+    const component = lossSelectedComponent.value
+    if (!component) throw new Error('请选择元件')
+    const unitPrice = Number(lossUnitPrice.value || 0)
+    if (unitPrice < 0) throw new Error('单价不能为负数')
+    payload.component_id = component.id
+    payload.name = component.name
+    payload.footprint = component.footprint
+    payload.unit_price = unitPrice
+    payload.deduct_stock = lossDeductStock.value
+  } else {
+    const name = lossName.value.trim()
+    if (!name) throw new Error('损耗名称不能为空')
+    const cost = Number(lossCost.value || 0)
+    if (cost < 0) throw new Error('费用不能为负数')
+    payload.name = name
+    payload.cost = cost
+  }
+  const result = await api.post<ProjectDetail>(`/projects/${projectId.value}/losses`, payload)
+  applyDetail(result)
+  void refreshComponents()
+  toast('已记录额外损耗')
+}
+
+async function deleteLoss(loss: ProjectLoss): Promise<void> {
+  const ok = await confirmDialog(
+    `确定撤销额外损耗「${loss.name} ×${loss.qty}」？${loss.deduct_stock ? '（将自动退回已扣减的库存）' : ''}`,
+    '撤销额外损耗',
+  )
+  if (!ok) return
+  try {
+    const result = await api.del<ProjectDetail>(`/projects/${projectId.value}/losses/${loss.id}`)
+    applyDetail(result)
+    void refreshComponents()
+    toast('已撤销额外损耗')
+  } catch (err) {
+    toast(errorMessage(err), 'err')
+  }
 }
 
 /* ------------------------------------------------------------ project actions */
@@ -515,27 +634,61 @@ onMounted(() => load())
           <span v-if="project.note" class="muted small">备注：{{ project.note }}</span>
         </div>
         <div class="grid-stats" style="grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); margin-bottom: 0">
-          <div class="stat">
-            <div class="k">元件成本</div>
-            <div class="v">{{ fmtMoney(detail.cost_components) }}</div>
-            <div v-if="detail.cost_bought > 0" class="small muted">采购总支出 {{ fmtMoney(detail.cost_bought) }}</div>
-          </div>
-          <div class="stat">
-            <div class="k">PCB / 钢网 / 其他</div>
-            <div class="v">{{ fmtMoney(detail.cost_extra) }}</div>
-          </div>
-          <div class="stat">
-            <div class="k">项目总成本</div>
-            <div class="v org">{{ fmtMoney(detail.cost_total) }}</div>
-          </div>
-          <div class="stat">
-            <div class="k">收益 / 毛利</div>
-            <div class="v" :class="profit === null ? '' : profit >= 0 ? 'grn' : 'red'">
-              {{ project.revenue === null ? '未填' : fmtMoney(project.revenue) }}
-              /
-              {{ profit === null ? '—' : fmtMoney(profit) }}
+          <template v-if="isDraft">
+            <div class="stat">
+              <div class="k">预计元件成本</div>
+              <div class="v">{{ fmtMoney(detail.estimated_cost_components) }}</div>
+              <div class="small muted">按已绑定元件单价试算</div>
             </div>
-          </div>
+            <div class="stat">
+              <div class="k">PCB / 钢网 / 其他</div>
+              <div class="v">{{ fmtMoney(detail.cost_extra) }}</div>
+            </div>
+            <div class="stat">
+              <div class="k">预计总成本</div>
+              <div class="v org">{{ fmtMoney(detail.estimated_cost_total) }}</div>
+              <div class="small muted">确认后按实际占用结算</div>
+            </div>
+            <div class="stat">
+              <div class="k">预计单板成本</div>
+              <div class="v acc">{{ fmtMoney(detail.estimated_cost_per_board) }}</div>
+              <div class="small muted">按 {{ fmtNum(project.board_count) }} 块均摊</div>
+            </div>
+          </template>
+          <template v-else>
+            <div class="stat">
+              <div class="k">元件成本</div>
+              <div class="v">{{ fmtMoney(detail.cost_components) }}</div>
+              <div v-if="detail.cost_bought > 0" class="small muted">采购总支出 {{ fmtMoney(detail.cost_bought) }}</div>
+            </div>
+            <div class="stat">
+              <div class="k">额外损耗 / 打板 / 其他</div>
+              <div class="v">{{ fmtMoney(detail.cost_losses + detail.cost_extra) }}</div>
+              <div v-if="detail.cost_losses > 0" class="small muted">
+                额外损耗 {{ fmtMoney(detail.cost_losses) }} · 打板/其他 {{ fmtMoney(detail.cost_extra) }}
+              </div>
+            </div>
+            <div class="stat">
+              <div class="k">项目总成本</div>
+              <div class="v org">{{ fmtMoney(detail.cost_total) }}</div>
+            </div>
+            <div class="stat">
+              <div class="k">单板均摊成本</div>
+              <div class="v acc">{{ fmtMoney(detail.cost_per_board) }}</div>
+              <div class="small muted">按 {{ fmtNum(project.board_count) }} 块均摊</div>
+            </div>
+            <div class="stat">
+              <div class="k">收益 / 毛利</div>
+              <div class="v" :class="profit === null ? '' : profit >= 0 ? 'grn' : 'red'">
+                {{ project.revenue === null ? '未填' : fmtMoney(project.revenue) }}
+                /
+                {{ profit === null ? '—' : fmtMoney(profit) }}
+              </div>
+              <div v-if="profit !== null" class="small muted">
+                单板毛利 {{ fmtMoney(profit / Math.max(1, project.board_count)) }}
+              </div>
+            </div>
+          </template>
         </div>
       </div>
 
@@ -580,7 +733,7 @@ onMounted(() => load())
                 <tr>
                   <th>#</th><th>元件 / 封装</th><th>位号</th><th class="num">单板量</th>
                   <th class="num">需求量</th><th class="num">{{ isDraft ? '预计占用' : '已占用' }}</th><th class="num">已购买</th>
-                  <th class="num">{{ isDraft ? '预计缺件' : '缺件' }}</th><th class="num">归属成本</th><th>库存匹配</th><th>操作</th>
+                  <th class="num">{{ isDraft ? '预计缺件' : '缺件' }}</th><th class="num">{{ isDraft ? '预计成本' : '归属成本' }}</th><th>库存匹配</th><th>操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -615,7 +768,7 @@ onMounted(() => load())
                     <b v-if="item.shortage > 0" class="warn-text">{{ fmtNum(item.shortage) }}</b>
                     <span v-else class="muted">0</span>
                   </td>
-                  <td class="num">{{ fmtMoney(item.allocated_cost) }}</td>
+                  <td class="num">{{ fmtMoney(isDraft ? item.estimated_cost : item.allocated_cost) }}</td>
                   <td>
                     <template v-if="item.component">
                       <b>{{ item.component.name }}</b>
@@ -640,6 +793,14 @@ onMounted(() => load())
                         采购 {{ fmtNum(item.shortage) }}
                       </button>
                       <span v-else class="tag green">已齐</span>
+                      <button
+                        v-if="item.component_id !== null"
+                        class="btn sm ghost"
+                        type="button"
+                        @click="openLossModal(item.component_id)"
+                      >
+                        ＋损耗
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -684,7 +845,7 @@ onMounted(() => load())
               </div>
               <div class="m-row"><span class="m-label">{{ isDraft ? '预计占用 / 已购买' : '已占用 / 已购买' }}</span><span class="m-value">{{ fmtNum(isDraft ? item.estimated_occupied : item.occupied) }} / {{ fmtNum(item.bought) }}</span></div>
               <div class="m-row"><span class="m-label">{{ isDraft ? '预计缺件' : '缺件' }}</span><span class="m-value" :class="item.shortage > 0 ? 'warn-text' : ''">{{ fmtNum(item.shortage) }}</span></div>
-              <div class="m-row"><span class="m-label">归属成本</span><span class="m-value">{{ fmtMoney(item.allocated_cost) }}</span></div>
+              <div class="m-row"><span class="m-label">{{ isDraft ? '预计成本' : '归属成本' }}</span><span class="m-value">{{ fmtMoney(isDraft ? item.estimated_cost : item.allocated_cost) }}</span></div>
               <div class="m-row">
                 <span class="m-label">库存匹配</span>
                 <span class="m-value">
@@ -711,6 +872,14 @@ onMounted(() => load())
                     采购 {{ fmtNum(item.shortage) }}
                   </button>
                   <span v-else class="tag green">已齐</span>
+                  <button
+                    v-if="item.component_id !== null"
+                    class="btn sm ghost"
+                    type="button"
+                    @click="openLossModal(item.component_id)"
+                  >
+                    ＋损耗
+                  </button>
                 </template>
               </div>
             </div>
@@ -718,6 +887,96 @@ onMounted(() => load())
           <div class="bar mt12">
             <span class="muted small">{{ isDraft ? '预计缺件合计：' : '缺件合计：' }}<b :class="detail.shortage_total > 0 ? 'warn-text' : ''">{{ fmtNum(detail.shortage_total) }}</b> 件</span>
             <span v-if="isDraft" class="muted small">按当前实时库存试算，确认项目后实际扣减库存</span>
+          </div>
+        </template>
+      </div>
+
+      <div v-if="isActive || isDone || detail.losses.length > 0" class="card">
+        <h2>
+          额外损耗
+          <span class="sub">{{ detail.losses.length }} 条 · 合计 {{ fmtMoney(detail.cost_losses) }}</span>
+          <span class="spacer"></span>
+          <button v-if="isActive || isDone" class="btn sm" type="button" @click="openLossModal()">
+            ＋ 添加额外损耗
+          </button>
+        </h2>
+        <div v-if="!detail.losses.length" class="empty">
+          暂无额外损耗记录（焊接/调试中出现个别元件或耗材损耗时可在此单独记账）
+        </div>
+        <template v-else>
+          <div class="desktop-only table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>名称 / 封装</th>
+                  <th class="num">数量</th>
+                  <th class="num">单价</th>
+                  <th class="num">费用</th>
+                  <th>库存</th>
+                  <th>备注</th>
+                  <th>时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="loss in detail.losses" :key="loss.id">
+                  <td>
+                    <b>{{ loss.name }}</b>
+                    <span class="sub">{{ loss.footprint || '—' }}</span>
+                  </td>
+                  <td class="num">{{ fmtNum(loss.qty) }}</td>
+                  <td class="num">{{ fmtUnitPrice(loss.unit_price) }}</td>
+                  <td class="num">{{ fmtMoney(loss.cost) }}</td>
+                  <td>
+                    <span class="tag" :class="loss.deduct_stock ? 'org' : 'blue'">
+                      {{ loss.deduct_stock ? '已扣库存' : '仅记费用' }}
+                    </span>
+                  </td>
+                  <td class="small muted">{{ loss.note || '—' }}</td>
+                  <td class="small muted">{{ fmtDate(loss.created_at) }}</td>
+                  <td>
+                    <button
+                      v-if="isActive || isDone"
+                      class="btn sm danger"
+                      type="button"
+                      @click="deleteLoss(loss)"
+                    >
+                      撤销
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="mobile-only m-list">
+            <div v-for="loss in detail.losses" :key="loss.id" class="m-card">
+              <div class="m-card-head">
+                <div>
+                  <div class="m-title">{{ loss.name }}</div>
+                  <div class="m-sub">{{ loss.footprint || '—' }}</div>
+                </div>
+                <span class="tag" :class="loss.deduct_stock ? 'org' : 'blue'">
+                  {{ loss.deduct_stock ? '已扣库存' : '仅记费用' }}
+                </span>
+              </div>
+              <div class="m-row">
+                <span class="m-label">数量 / 单价 / 费用</span>
+                <span class="m-value">
+                  {{ fmtNum(loss.qty) }} / {{ fmtUnitPrice(loss.unit_price) }} / {{ fmtMoney(loss.cost) }}
+                </span>
+              </div>
+              <div class="m-row">
+                <span class="m-label">备注</span>
+                <span class="m-value">{{ loss.note || '—' }}</span>
+              </div>
+              <div class="m-row">
+                <span class="m-label">时间</span>
+                <span class="m-value">{{ fmtDate(loss.created_at) }}</span>
+              </div>
+              <div v-if="isActive || isDone" class="m-actions">
+                <button class="btn sm danger" type="button" @click="deleteLoss(loss)">撤销</button>
+              </div>
+            </div>
           </div>
         </template>
       </div>
@@ -751,7 +1010,7 @@ onMounted(() => load())
         <h2>返单系列</h2>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>批次</th><th>状态</th><th class="num">板数</th><th class="num">成本</th><th class="num">收益</th><th class="num">毛利</th></tr></thead>
+            <thead><tr><th>批次</th><th>状态</th><th class="num">板数</th><th class="num">成本</th><th class="num">单板成本</th><th class="num">收益</th><th class="num">毛利</th></tr></thead>
             <tbody>
               <tr v-for="member in detail.series.members" :key="member.id">
                 <td>
@@ -761,6 +1020,7 @@ onMounted(() => load())
                 <td><span class="tag" :class="projectStatusTag[member.status]">{{ projectStatusName[member.status] || member.status }}</span></td>
                 <td class="num">{{ fmtNum(member.board_count) }}</td>
                 <td class="num">{{ fmtMoney(member.cost_total) }}</td>
+                <td class="num">{{ fmtMoney(member.cost_per_board) }}</td>
                 <td class="num">{{ member.revenue === null ? '—' : fmtMoney(member.revenue) }}</td>
                 <td class="num">{{ member.revenue === null ? '—' : fmtMoney(member.revenue - member.cost_total) }}</td>
               </tr>
@@ -962,6 +1222,101 @@ onMounted(() => load())
         备注
         <input v-model="extraNote" type="text" />
       </label>
+    </AppModal>
+
+    <AppModal v-model="lossOpen" title="添加额外损耗" :wide="lossMode === 'component'" :ok-text="'记录损耗'" :on-ok="saveLoss">
+      <div class="bar" style="margin-bottom: 12px">
+        <button
+          type="button"
+          class="btn sm"
+          :class="{ primary: lossMode === 'component' }"
+          @click="lossMode = 'component'"
+        >
+          库存元件
+        </button>
+        <button
+          type="button"
+          class="btn sm"
+          :class="{ primary: lossMode === 'custom' }"
+          @click="lossMode = 'custom'"
+        >
+          自定义项目
+        </button>
+      </div>
+      <template v-if="lossMode === 'component'">
+        <label class="f">
+          搜索元件
+          <input v-model="lossSearch" type="text" placeholder="名称 / 封装 / 类别" />
+        </label>
+        <div class="bind-list">
+          <button
+            v-for="component in lossComponentList"
+            :key="component.id"
+            type="button"
+            class="bind-option"
+            :class="{ selected: lossComponentId === component.id }"
+            @click="selectLossComponent(component)"
+          >
+            <span class="bind-main">
+              <b>{{ component.name }}</b>
+              <span class="muted small">
+                · {{ component.footprint || '无封装' }} · {{ component.category }} · 库存
+                {{ fmtNum(component.qty) }} · {{ fmtUnitPrice(component.unit_price) }}
+              </span>
+            </span>
+          </button>
+          <div v-if="!lossComponentList.length" class="empty" style="padding: 18px">无匹配元件</div>
+        </div>
+        <div class="row2" style="margin-top: 12px">
+          <label class="f">
+            数量
+            <input v-model.number="lossQty" type="number" min="1" step="1" />
+          </label>
+          <label class="f">
+            单价(元/个)
+            <input v-model.number="lossUnitPrice" type="number" min="0" step="0.001" />
+          </label>
+        </div>
+        <div class="hint" style="margin: -6px 0 10px">预计费用：{{ fmtMoney(lossSubtotal) }}</div>
+        <label class="checkline">
+          <input v-model="lossDeductStock" type="checkbox" />
+          同步扣减库存
+          <span v-if="lossSelectedComponent" class="muted small">
+            （当前库存 {{ fmtNum(lossSelectedComponent.qty) }}）
+          </span>
+        </label>
+        <div
+          v-if="lossDeductStock && lossSelectedComponent && Number(lossQty || 0) > lossSelectedComponent.qty"
+          class="hint"
+          style="color: var(--danger); margin: -4px 0 10px"
+        >
+          数量超过当前库存，无法同步扣减；可取消勾选「同步扣减库存」仅记费用。
+        </div>
+        <label class="f">
+          备注
+          <input v-model="lossNote" type="text" placeholder="如：焊接烫坏 / 调试损坏" />
+        </label>
+      </template>
+      <template v-else>
+        <label class="f">
+          损耗名称
+          <input v-model="lossName" type="text" placeholder="如：烫坏 PCB / 飞线耗材" />
+        </label>
+        <div class="row2">
+          <label class="f">
+            数量
+            <input v-model.number="lossQty" type="number" min="1" step="1" />
+          </label>
+          <label class="f">
+            总费用(元)
+            <input v-model.number="lossCost" type="number" min="0" step="0.01" />
+          </label>
+        </div>
+        <label class="f">
+          备注
+          <input v-model="lossNote" type="text" placeholder="选填" />
+        </label>
+      </template>
     </AppModal>
   </div>
 </template>
