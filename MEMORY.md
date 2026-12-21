@@ -2,10 +2,10 @@
 
 ## State
 
-- 已完成 Go 1.24 + Vue 3/TS 单二进制重构，并已替换车库 `Debian01` 原 Docker 部署为 `systemd` 原生单二进制服务（`bom-stock.service`），原数据库全部 48 种元件 / 57 条流水 / 2 个草稿项目无损迁移。
-- 最新回滚命令（在 `车库Debian01` 执行，退回上一个 Go 二进制版本）：
+- 已部署 commit `4ad39b3` 至车库 `Debian01`（`bom-stock.service`，含 SQLite schema v2 迁移：元件/BOM 行免损耗与弹窗建新元件，67 种元件 / 3 个项目无损迁移）。
+- 最新回滚命令（在 `车库Debian01` 执行，退回上一个 Go 二进制并还原 v2 迁移前数据库）：
   ```bash
-  sudo cp -p /srv/stacks/bomstock/bin/bom-stock.prev /srv/stacks/bomstock/bin/bom-stock && sudo systemctl restart bom-stock.service
+  sudo systemctl stop bom-stock.service && sudo cp -p /srv/stacks/bomstock/bin/bom-stock.prev /srv/stacks/bomstock/bin/bom-stock && sudo cp -p /srv/stacks/bomstock/data/bom_stock.db.pre-v2-20261221 /srv/stacks/bomstock/data/bom_stock.db && sudo rm -f /srv/stacks/bomstock/data/bom_stock.db-wal /srv/stacks/bomstock/data/bom_stock.db-shm && sudo systemctl start bom-stock.service
   ```
 
 ## Notes & gotchas
