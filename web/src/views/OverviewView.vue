@@ -1,28 +1,11 @@
 <script setup lang="ts">
-import { BarChart, LineChart, PieChart } from 'echarts/charts'
-import {
-  GridComponent,
-  LegendComponent,
-  TooltipComponent,
-} from 'echarts/components'
-import { init, use, type ECharts, type EChartsCoreOption } from 'echarts/core'
-import { CanvasRenderer } from 'echarts/renderers'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { ECharts, EChartsCoreOption, init } from 'echarts/core'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, errorMessage } from '../api'
 import { useTheme } from '../composables/useTheme'
 import type { StatsOverview } from '../types'
 import { fmtMoney, fmtNum, projectStatusName, projectStatusTag } from '../utils/format'
-
-use([
-  BarChart,
-  LineChart,
-  PieChart,
-  TooltipComponent,
-  LegendComponent,
-  GridComponent,
-  CanvasRenderer,
-])
 
 const router = useRouter()
 const { theme } = useTheme()
@@ -37,9 +20,9 @@ const categoryEl = ref<HTMLDivElement | null>(null)
 const categoryQtyEl = ref<HTMLDivElement | null>(null)
 const profitEl = ref<HTMLDivElement | null>(null)
 
+const initChart = shallowRef<typeof init | null>(null)
 const charts: Record<string, ECharts> = {}
 let resizeObserver: ResizeObserver | null = null
-const observed = new WeakSet<Element>()
 
 const hasCategory = computed(() => (stats.value?.by_category.length ?? 0) > 0)
 const hasMonthly = computed(() => (stats.value?.trend.length ?? 0) > 0)
@@ -67,22 +50,21 @@ function cssVar(name: string): string {
 }
 
 function ensureChart(key: string, el: HTMLDivElement | null): ECharts | null {
-  if (!el) return null
+  if (!el || !initChart.value) return null
   const existing = charts[key]
   if (existing && existing.getDom() === el) return existing
-  if (existing) existing.dispose()
-  const chart = init(el)
+  if (existing) disposeChart(key)
+  const chart = initChart.value(el)
   charts[key] = chart
-  if (resizeObserver && !observed.has(el)) {
-    observed.add(el)
-    resizeObserver.observe(el)
-  }
+  resizeObserver?.observe(el)
   return chart
 }
 
 function disposeChart(key: string): void {
   const existing = charts[key]
   if (existing) {
+    const el = existing.getDom()
+    if (el) resizeObserver?.unobserve(el)
     existing.dispose()
     delete charts[key]
   }
@@ -306,12 +288,11 @@ function renderProfit(): void {
 }
 
 function renderCharts(): void {
-  if (!stats.value) return
+  if (!stats.value || !initChart.value || loading.value || error.value) return
   renderTrend()
   renderCategory()
   renderCategoryQty()
   renderProfit()
-  Object.values(charts).forEach((chart) => chart.resize())
 }
 
 function setRange(value: number): void {
@@ -335,23 +316,24 @@ function goLogs(componentId: number): void {
   void router.push({ path: '/logs', query: { component_id: String(componentId) } })
 }
 
-watch(stats, async () => {
-  await nextTick()
-  renderCharts()
-})
-
-watch(theme, async () => {
-  await nextTick()
-  renderCharts()
-})
+watch([stats, theme, initChart], renderCharts, { flush: 'post' })
 
 onMounted(async () => {
-  resizeObserver = new ResizeObserver(() => {
-    Object.values(charts).forEach((chart) => chart.resize())
+  resizeObserver = new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      const chart = Object.values(charts).find((item) => item.getDom() === target)
+      if (chart && (chart.getWidth() !== target.clientWidth || chart.getHeight() !== target.clientHeight)) {
+        chart.resize()
+      }
+    }
   })
-  await load()
-  await nextTick()
-  renderCharts()
+  void load()
+  try {
+    const { init } = await import('../utils/echarts')
+    if (resizeObserver) initChart.value = init
+  } catch (err) {
+    if (resizeObserver) error.value = errorMessage(err)
+  }
 })
 
 onBeforeUnmount(() => {

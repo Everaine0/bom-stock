@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { api, errorMessage } from '../api'
 import AppModal from '../components/AppModal.vue'
 import { useConfirm } from '../composables/useConfirm'
+import { useIsMobile } from '../composables/useIsMobile'
 import { useToast } from '../composables/useToast'
 import type { Project, ProjectInput } from '../types'
 import { fmtDate, fmtMoney, fmtNum, projectStatusName, projectStatusTag } from '../utils/format'
@@ -19,6 +20,7 @@ interface ProjectForm {
 }
 
 const router = useRouter()
+const isMobile = useIsMobile()
 const { toast } = useToast()
 const { confirmDialog } = useConfirm()
 
@@ -149,7 +151,7 @@ onMounted(() => load())
       <div v-if="!grouped.roots.length" class="empty">还没有项目，点击右上角新建</div>
 
       <template v-else>
-        <div class="desktop-only table-wrap">
+        <div v-if="!isMobile" class="desktop-only table-wrap">
           <table>
             <thead>
               <tr>
@@ -246,7 +248,7 @@ onMounted(() => load())
           </table>
         </div>
 
-        <div class="mobile-only m-list">
+        <div v-else class="mobile-only m-list">
           <template v-for="root in grouped.roots" :key="root.id">
             <div class="m-card">
               <div class="m-card-head">

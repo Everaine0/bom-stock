@@ -3,6 +3,7 @@ import { nextTick, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, errorMessage } from '../api'
 import AppModal from '../components/AppModal.vue'
+import { useIsMobile } from '../composables/useIsMobile'
 import { useToast } from '../composables/useToast'
 import type {
   PendingPurchaseRow,
@@ -13,6 +14,7 @@ import { fmtMoney, fmtNum } from '../utils/format'
 
 const kindName: Record<string, string> = { pcb: 'PCB打板', stencil: '钢网' }
 
+const isMobile = useIsMobile()
 const { toast } = useToast()
 
 const shortages = ref<ShortageRow[]>([])
@@ -124,7 +126,7 @@ onMounted(() => load())
         <h2>待采购元件缺件 <span class="sub">{{ shortages.length }} 条</span></h2>
         <div v-if="!shortages.length" class="empty">当前没有缺件的元件 ✓</div>
         <template v-else>
-          <div class="desktop-only table-wrap">
+          <div v-if="!isMobile" class="desktop-only table-wrap">
             <table>
               <thead>
                 <tr>
@@ -156,7 +158,7 @@ onMounted(() => load())
               </tbody>
             </table>
           </div>
-          <div class="mobile-only m-list">
+          <div v-else class="mobile-only m-list">
             <div v-for="item in shortages" :key="`${item.project_id}-${item.item_id}`" class="m-card">
               <div class="m-card-head">
                 <div>
@@ -187,7 +189,7 @@ onMounted(() => load())
         <h2>待采购 PCB / 钢网 <span class="sub">{{ pending.length }} 条</span></h2>
         <div v-if="!pending.length" class="empty">暂无待采购的 PCB / 钢网</div>
         <template v-else>
-          <div class="desktop-only table-wrap">
+          <div v-if="!isMobile" class="desktop-only table-wrap">
             <table>
               <thead>
                 <tr><th>项目</th><th>类型</th><th class="num">数量</th><th></th></tr>
@@ -206,7 +208,7 @@ onMounted(() => load())
               </tbody>
             </table>
           </div>
-          <div class="mobile-only m-list">
+          <div v-else class="mobile-only m-list">
             <div v-for="item in pending" :key="`${item.project_id}-${item.kind}`" class="m-card">
               <div class="m-card-head">
                 <div>
@@ -227,7 +229,7 @@ onMounted(() => load())
         <h2>采购记录 <span class="sub">{{ purchases.length }} 条</span></h2>
         <div v-if="!purchases.length" class="empty">还没有采购记录</div>
         <template v-else>
-          <div class="desktop-only table-wrap">
+          <div v-if="!isMobile" class="desktop-only table-wrap">
             <table>
               <thead>
                 <tr>
@@ -250,7 +252,7 @@ onMounted(() => load())
               </tbody>
             </table>
           </div>
-          <div class="mobile-only m-list">
+          <div v-else class="mobile-only m-list">
             <div v-for="item in purchases" :key="item.id" class="m-card">
               <div class="m-card-head">
                 <div>

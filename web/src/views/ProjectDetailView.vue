@@ -6,6 +6,7 @@ import AppModal from '../components/AppModal.vue'
 import ComponentModal from '../components/ComponentModal.vue'
 import type { ComponentPrefill } from '../components/ComponentModal.vue'
 import { useConfirm } from '../composables/useConfirm'
+import { useIsMobile } from '../composables/useIsMobile'
 import { useToast } from '../composables/useToast'
 import type {
   BOMResult,
@@ -31,7 +32,7 @@ import {
   projectStatusName,
   projectStatusTag,
 } from '../utils/format'
-import { rankBindCandidates } from '../utils/fuzzyBind'
+import { rankBindCandidates, scoreBindTargets } from '../utils/fuzzyBind'
 import {
   buildDisplayBomRows,
   isRowPartial,
@@ -46,6 +47,7 @@ const kindName: Record<string, string> = { pcb: 'PCB打板', stencil: '钢网' }
 
 const route = useRoute()
 const router = useRouter()
+const isMobile = useIsMobile()
 const { toast } = useToast()
 const { confirmDialog } = useConfirm()
 
@@ -335,7 +337,8 @@ const bindTarget = ref<ProjectItem | null>(null)
 const bindSearch = ref('')
 const bindSelected = ref(0)
 
-const bindList = computed(() => rankBindCandidates(bindTarget.value, components.value, bindSearch.value))
+const bindTargets = computed(() => scoreBindTargets(bindTarget.value, components.value))
+const bindList = computed(() => rankBindCandidates(bindTargets.value, bindSearch.value))
 const quickBinding = ref(false)
 
 function openBind(item: ProjectItem): void {
@@ -886,7 +889,7 @@ onMounted(() => {
           </div>
 
           <template v-if="isDraft">
-            <div class="desktop-only table-wrap">
+            <div v-if="!isMobile" class="desktop-only table-wrap">
               <table>
                 <thead>
                   <tr>
@@ -953,7 +956,7 @@ onMounted(() => {
               </table>
             </div>
 
-            <div class="mobile-only m-list">
+            <div v-else class="mobile-only m-list">
               <div
                 v-for="(item, index) in detail.items"
                 :key="item.id"
@@ -1022,7 +1025,7 @@ onMounted(() => {
               </div>
             </div>
             <template v-else>
-              <div class="desktop-only table-wrap">
+              <div v-if="!isMobile" class="desktop-only table-wrap">
                 <table>
                   <thead>
                     <tr>
@@ -1151,7 +1154,7 @@ onMounted(() => {
                 </table>
               </div>
 
-              <div class="mobile-only m-list">
+              <div v-else class="mobile-only m-list">
                 <div
                   v-for="row in visibleRows"
                   :key="row.key"
@@ -1294,7 +1297,7 @@ onMounted(() => {
           暂无额外损耗记录（焊接/调试中出现个别元件或耗材损耗时可在此单独记账）
         </div>
         <template v-else>
-          <div class="desktop-only table-wrap">
+          <div v-if="!isMobile" class="desktop-only table-wrap">
             <table>
               <thead>
                 <tr>
@@ -1338,7 +1341,7 @@ onMounted(() => {
               </tbody>
             </table>
           </div>
-          <div class="mobile-only m-list">
+          <div v-else class="mobile-only m-list">
             <div v-for="loss in detail.losses" :key="loss.id" class="m-card">
               <div class="m-card-head">
                 <div>

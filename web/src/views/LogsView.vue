@@ -2,11 +2,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '../api'
+import { useIsMobile } from '../composables/useIsMobile'
 import { useToast } from '../composables/useToast'
 import type { Component, LogPage, StockLog } from '../types'
 import { fmtNum, logTypeName, logTypeTag } from '../utils/format'
 
 const route = useRoute()
+const isMobile = useIsMobile()
 const { toast } = useToast()
 
 const components = ref<Component[]>([])
@@ -117,7 +119,7 @@ onMounted(async () => {
       <template v-else>
         <div v-if="!logs.length" class="empty">暂无流水记录</div>
 
-        <div v-if="logs.length" class="desktop-only table-wrap">
+        <div v-else-if="!isMobile" class="desktop-only table-wrap">
           <table>
             <thead>
               <tr>
@@ -151,7 +153,7 @@ onMounted(async () => {
           </table>
         </div>
 
-        <div v-if="logs.length" class="mobile-only m-list">
+        <div v-else class="mobile-only m-list">
           <div v-for="log in logs" :key="log.id" class="m-card">
             <div class="m-card-head">
               <div>

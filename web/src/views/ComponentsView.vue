@@ -5,6 +5,7 @@ import { api, errorMessage } from '../api'
 import AppModal from '../components/AppModal.vue'
 import ComponentModal from '../components/ComponentModal.vue'
 import { useConfirm } from '../composables/useConfirm'
+import { useIsMobile } from '../composables/useIsMobile'
 import { useToast } from '../composables/useToast'
 import type { Component, ComponentInput, Settings } from '../types'
 import { fmtNum, fmtUnitPrice } from '../utils/format'
@@ -14,6 +15,7 @@ type StockStatus = 'ok' | 'warn' | 'out'
 
 const route = useRoute()
 const router = useRouter()
+const isMobile = useIsMobile()
 const { toast } = useToast()
 const { confirmDialog } = useConfirm()
 
@@ -293,7 +295,7 @@ onBeforeUnmount(() => {
 
         <div v-if="!filtered.length" class="empty">无匹配元件</div>
 
-        <div v-else class="desktop-only table-wrap">
+        <div v-else-if="!isMobile" class="desktop-only table-wrap">
           <table>
             <thead>
               <tr>
@@ -348,7 +350,7 @@ onBeforeUnmount(() => {
           </table>
         </div>
 
-        <div v-if="filtered.length" class="mobile-only m-list">
+        <div v-else class="mobile-only m-list">
           <div v-for="component in filtered" :key="component.id" class="m-card">
             <div class="m-card-head">
               <div>

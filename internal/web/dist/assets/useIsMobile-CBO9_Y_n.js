@@ -1,0 +1,1 @@
+import{g as i,a}from"./index-EB4zbzSe.js";function o(){const e=window.matchMedia("(max-width: 720px)"),t=i(e.matches);function n(){t.value=e.matches}return e.addEventListener?(e.addEventListener("change",n),a(()=>e.removeEventListener("change",n))):(e.addListener(n),a(()=>e.removeListener(n))),t}export{o as u};

@@ -255,11 +255,17 @@ function scoreSearchTerm(term: string, comp: Component, hay: string, hayNorm: st
   return 0
 }
 
-export function rankBindCandidates(
+export function scoreBindTargets(
   target: Pick<ProjectItem, 'name' | 'footprint' | 'designator'> | null,
   components: Component[],
-  query: string,
 ): BindCandidate[] {
+  return components.map((component) => {
+    const match = target ? scoreTargetMatch(target, component) : { score: 0, tags: [] }
+    return { component, score: match.score, tags: match.tags.slice(0, 3) }
+  })
+}
+
+export function rankBindCandidates(candidates: BindCandidate[], query: string): BindCandidate[] {
   const terms = query
     .trim()
     .split(/\s+/)
@@ -268,9 +274,9 @@ export function rankBindCandidates(
 
   const results: BindCandidate[] = []
 
-  for (const comp of components) {
-    const targetMatch = target ? scoreTargetMatch(target, comp) : { score: 0, tags: [] }
-    let totalScore = targetMatch.score
+  for (const candidate of candidates) {
+    const comp = candidate.component
+    let totalScore = candidate.score
 
     if (terms.length > 0) {
       const hay = [
@@ -296,14 +302,10 @@ export function rankBindCandidates(
         queryScore += s
       }
       if (!allMatched) continue
-      totalScore = queryScore * 2 + targetMatch.score
+      totalScore = queryScore * 2 + candidate.score
     }
 
-    results.push({
-      component: comp,
-      score: totalScore,
-      tags: targetMatch.tags.slice(0, 3),
-    })
+    results.push({ component: comp, score: totalScore, tags: candidate.tags })
   }
 
   results.sort((a, b) => {
