@@ -32,6 +32,15 @@ import {
   projectStatusTag,
 } from '../utils/format'
 import { rankBindCandidates } from '../utils/fuzzyBind'
+import {
+  buildDisplayBomRows,
+  isRowPartial,
+  isRowPicked,
+  loadPickedIds,
+  savePickedIds,
+  toggleRowPicked,
+} from '../utils/projectBom'
+import type { BomSortMode, DisplayBomRow } from '../utils/projectBom'
 
 const kindName: Record<string, string> = { pcb: 'PCB打板', stencil: '钢网' }
 
@@ -48,6 +57,12 @@ const error = ref('')
 const busy = ref(false)
 const uploading = ref(false)
 const bomInput = ref<HTMLInputElement | null>(null)
+
+const bomSort = ref<BomSortMode>('bom')
+const mergeByComponent = ref(false)
+const showFinance = ref(false)
+const onlyUnpicked = ref(false)
+const pickedIds = ref<Set<number>>(new Set())
 
 const projectId = computed(() => Number(route.params.id))
 
@@ -69,6 +84,74 @@ const profit = computed(() => {
   if (!detail.value || detail.value.project.revenue === null) return null
   return detail.value.project.revenue - detail.value.cost_total
 })
+
+const allDisplayRows = computed<DisplayBomRow[]>(() =>
+  buildDisplayBomRows(detail.value?.items ?? [], {
+    merge: mergeByComponent.value,
+    sort: bomSort.value,
+  }),
+)
+const prunedPickedIds = computed<Set<number>>(() => {
+  const validIds = new Set((detail.value?.items ?? []).map((item) => item.id))
+  const next = new Set<number>()
+  for (const id of pickedIds.value) {
+    if (validIds.has(id)) next.add(id)
+  }
+  return next
+})
+const pickedRowCount = computed(
+  () => allDisplayRows.value.filter((row) => isRowPicked(row, prunedPickedIds.value)).length,
+)
+const visibleRows = computed(() =>
+  onlyUnpicked.value
+    ? allDisplayRows.value.filter((row) => !isRowPicked(row, prunedPickedIds.value))
+    : allDisplayRows.value,
+)
+const allVisiblePicked = computed(
+  () =>
+    visibleRows.value.length > 0 &&
+    visibleRows.value.every((row) => isRowPicked(row, prunedPickedIds.value)),
+)
+const someVisiblePicked = computed(
+  () =>
+    !allVisiblePicked.value &&
+    visibleRows.value.some((row) =>
+      row.items.some((item) => prunedPickedIds.value.has(item.id)),
+    ),
+)
+
+function applyPicked(next: Set<number>): void {
+  pickedIds.value = next
+  savePickedIds(projectId.value, next)
+}
+
+function toggleRowPickedState(row: DisplayBomRow): void {
+  applyPicked(toggleRowPicked(row, prunedPickedIds.value))
+}
+
+function toggleAllVisible(): void {
+  if (!visibleRows.value.length) return
+  const next = new Set(prunedPickedIds.value)
+  if (allVisiblePicked.value) {
+    for (const row of visibleRows.value) {
+      for (const item of row.items) next.delete(item.id)
+    }
+  } else {
+    for (const row of visibleRows.value) {
+      for (const item of row.items) next.add(item.id)
+    }
+  }
+  applyPicked(next)
+}
+
+function clearPicked(): void {
+  applyPicked(new Set<number>())
+}
+
+function loadPickedForProject(): void {
+  pickedIds.value = loadPickedIds(projectId.value)
+  onlyUnpicked.value = false
+}
 
 async function load(showLoading = true): Promise<void> {
   if (!Number.isFinite(projectId.value) || projectId.value <= 0) {
@@ -592,11 +675,15 @@ watch(
   () => route.params.id,
   () => {
     detail.value = null
+    loadPickedForProject()
     void load()
   },
 )
 
-onMounted(() => load())
+onMounted(() => {
+  loadPickedForProject()
+  void load()
+})
 </script>
 
 <template>
@@ -717,7 +804,17 @@ onMounted(() => load())
       </div>
 
       <div class="card">
-        <h2>物料清单 <span class="sub">{{ detail.items.length }} 行</span></h2>
+        <h2>
+          物料清单
+          <span class="sub">
+            <template v-if="!isDraft && mergeByComponent">
+              {{ allDisplayRows.length }} 种元件（原 {{ detail.items.length }} 行）
+            </template>
+            <template v-else>{{ detail.items.length }} 行</template>
+          </span>
+          <span v-if="!isDraft && detail.shortage_total === 0" class="tag green">全部已齐</span>
+          <span v-else-if="!isDraft" class="tag org">缺 {{ fmtNum(detail.shortage_total) }} 件</span>
+        </h2>
         <div v-if="isDraft && detail.items.length && unboundCount > 0" class="bar" style="margin-bottom: 12px">
           <span class="tag red">{{ unboundCount }} 行未匹配</span>
           <button class="btn sm" type="button" :disabled="busy" @click="rematch">重新匹配</button>
@@ -727,107 +824,154 @@ onMounted(() => load())
           尚未上传 BOM{{ isDraft ? '，请先上传立创 BOM 文件' : '' }}
         </div>
         <template v-else>
-          <div class="desktop-only table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>#</th><th>元件 / 封装</th><th>位号</th><th class="num">单板量</th>
-                  <th class="num">需求量</th><th class="num">{{ isDraft ? '预计占用' : '已占用' }}</th><th class="num">已购买</th>
-                  <th class="num">{{ isDraft ? '预计缺件' : '缺件' }}</th><th class="num">{{ isDraft ? '预计成本' : '归属成本' }}</th><th>库存匹配</th><th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(item, index) in detail.items" :key="item.id" :style="item.component_id === null ? 'background: rgba(242,105,109,.07)' : ''">
-                  <td class="num">{{ index + 1 }}</td>
-                  <td>
-                    <b>{{ item.name }}</b>
-                    <span class="sub">{{ item.footprint || '封装?' }}</span>
-                  </td>
-                  <td class="small">{{ item.designator || '—' }}</td>
-                  <td class="num">{{ fmtNum(item.qty_per_board) }}</td>
-                  <td class="num">
-                    <b>{{ fmtNum(item.needed) }}</b>
-                    <span v-if="isDraft" class="sub">
-                      ×{{ fmtNum(project.board_count) }}
-                      <button
-                        type="button"
-                        class="loss-toggle"
-                        :class="{ exempt: item.no_loss }"
-                        :disabled="togglingLossId === item.id"
-                        :title="item.no_loss ? '当前免损耗，点击改为计入项目损耗' : '当前计入项目损耗，点击改为免损耗'"
-                        @click="toggleItemLoss(item)"
-                      >
-                        {{ item.no_loss ? '免损耗' : `+${project.loss_ratio_effective}%` }}
-                      </button>
-                    </span>
-                    <span v-else class="sub">×{{ fmtNum(project.board_count) }} ({{ item.no_loss ? '免损耗' : `+${project.loss_ratio_effective}%` }})</span>
-                  </td>
-                  <td class="num">{{ fmtNum(isDraft ? item.estimated_occupied : item.occupied) }}</td>
-                  <td class="num">{{ fmtNum(item.bought) }}</td>
-                  <td class="num">
-                    <b v-if="item.shortage > 0" class="warn-text">{{ fmtNum(item.shortage) }}</b>
-                    <span v-else class="muted">0</span>
-                  </td>
-                  <td class="num">{{ fmtMoney(isDraft ? item.estimated_cost : item.allocated_cost) }}</td>
-                  <td>
-                    <template v-if="item.component">
-                      <b>{{ item.component.name }}</b>
-                      <span class="sub">{{ item.component.footprint || '无封装' }} · 库存 {{ fmtNum(item.component.qty) }}</span>
-                    </template>
-                    <span v-else class="tag red">未匹配</span>
-                  </td>
-                  <td>
-                    <div v-if="isDraft" class="bar" style="flex-wrap: nowrap">
-                      <template v-if="item.component_id === null">
-                        <button class="btn sm" type="button" @click="openBind(item)">绑定</button>
-                        <button class="btn sm" type="button" @click="openNewComponent(item)">建新元件</button>
-                      </template>
-                      <template v-else>
-                        <button class="btn sm ghost" type="button" @click="openBind(item)">改绑</button>
-                        <button class="btn sm ghost" type="button" @click="unbindItem(item)">解绑</button>
-                      </template>
-                      <button class="btn sm danger" type="button" @click="deleteItem(item)">删行</button>
-                    </div>
-                    <div v-else class="bar">
-                      <button v-if="item.shortage > 0" class="btn sm" type="button" @click="openPurchase(item)">
-                        采购 {{ fmtNum(item.shortage) }}
-                      </button>
-                      <span v-else class="tag green">已齐</span>
-                      <button
-                        v-if="item.component_id !== null"
-                        class="btn sm ghost"
-                        type="button"
-                        @click="openLossModal(item.component_id)"
-                      >
-                        ＋损耗
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+          <div v-if="!isDraft" class="bom-toolbar">
+            <div class="seg" role="group" aria-label="排序方式">
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ active: bomSort === 'bom' }"
+                @click="bomSort = 'bom'"
+              >
+                BOM 原序
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ active: bomSort === 'location' }"
+                @click="bomSort = 'location'"
+              >
+                按位置
+              </button>
+            </div>
+            <div class="seg" role="group" aria-label="视图方式">
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ active: !mergeByComponent }"
+                @click="mergeByComponent = false"
+              >
+                按 BOM 行
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ active: mergeByComponent }"
+                @click="mergeByComponent = true"
+              >
+                合并同元件
+              </button>
+            </div>
+            <span class="tag blue">已备 {{ pickedRowCount }}/{{ allDisplayRows.length }}</span>
+            <label class="flt">
+              <input v-model="onlyUnpicked" type="checkbox" />
+              只看未备
+            </label>
+            <button
+              v-if="prunedPickedIds.size > 0"
+              class="btn sm ghost"
+              type="button"
+              @click="clearPicked"
+            >
+              清空勾选
+            </button>
+            <span class="spacer"></span>
+            <button
+              type="button"
+              class="btn sm"
+              :class="{ 'active-toggle': showFinance }"
+              @click="showFinance = !showFinance"
+            >
+              成本/采购明细
+            </button>
           </div>
 
-          <div class="mobile-only m-list">
-            <div
-              v-for="(item, index) in detail.items"
-              :key="item.id"
-              class="m-card"
-              :class="{ 'draft-unmatched': isDraft && item.component_id === null }"
-            >
-              <div class="m-card-head">
-                <div>
-                  <div class="m-title">{{ index + 1 }}. {{ item.name }}</div>
-                  <div class="m-sub">{{ item.footprint || '封装?' }} · {{ item.designator || '—' }}</div>
+          <template v-if="isDraft">
+            <div class="desktop-only table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th><th>元件 / 封装</th><th>位号</th><th class="num">单板量</th>
+                    <th class="num">需求量</th><th class="num">预计占用</th><th class="num">已购买</th>
+                    <th class="num">预计缺件</th><th class="num">预计成本</th><th>库存匹配</th><th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(item, index) in detail.items" :key="item.id" :style="item.component_id === null ? 'background: rgba(242,105,109,.07)' : ''">
+                    <td class="num">{{ index + 1 }}</td>
+                    <td>
+                      <b>{{ item.name }}</b>
+                      <span class="sub">{{ item.footprint || '封装?' }}</span>
+                    </td>
+                    <td class="small">{{ item.designator || '—' }}</td>
+                    <td class="num">{{ fmtNum(item.qty_per_board) }}</td>
+                    <td class="num">
+                      <b>{{ fmtNum(item.needed) }}</b>
+                      <span class="sub">
+                        ×{{ fmtNum(project.board_count) }}
+                        <button
+                          type="button"
+                          class="loss-toggle"
+                          :class="{ exempt: item.no_loss }"
+                          :disabled="togglingLossId === item.id"
+                          :title="item.no_loss ? '当前免损耗，点击改为计入项目损耗' : '当前计入项目损耗，点击改为免损耗'"
+                          @click="toggleItemLoss(item)"
+                        >
+                          {{ item.no_loss ? '免损耗' : `+${project.loss_ratio_effective}%` }}
+                        </button>
+                      </span>
+                    </td>
+                    <td class="num">{{ fmtNum(item.estimated_occupied) }}</td>
+                    <td class="num">{{ fmtNum(item.bought) }}</td>
+                    <td class="num">
+                      <b v-if="item.shortage > 0" class="warn-text">{{ fmtNum(item.shortage) }}</b>
+                      <span v-else class="muted">0</span>
+                    </td>
+                    <td class="num">{{ fmtMoney(item.estimated_cost) }}</td>
+                    <td>
+                      <template v-if="item.component">
+                        <b>{{ item.component.name }}</b>
+                        <span v-if="item.component.location" class="loc-pill">{{ item.component.location }}</span>
+                        <span class="sub">{{ item.component.footprint || '无封装' }} · 库存 {{ fmtNum(item.component.qty) }}</span>
+                      </template>
+                      <span v-else class="tag red">未匹配</span>
+                    </td>
+                    <td>
+                      <div class="bar" style="flex-wrap: nowrap">
+                        <template v-if="item.component_id === null">
+                          <button class="btn sm" type="button" @click="openBind(item)">绑定</button>
+                          <button class="btn sm" type="button" @click="openNewComponent(item)">建新元件</button>
+                        </template>
+                        <template v-else>
+                          <button class="btn sm ghost" type="button" @click="openBind(item)">改绑</button>
+                          <button class="btn sm ghost" type="button" @click="unbindItem(item)">解绑</button>
+                        </template>
+                        <button class="btn sm danger" type="button" @click="deleteItem(item)">删行</button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="mobile-only m-list">
+              <div
+                v-for="(item, index) in detail.items"
+                :key="item.id"
+                class="m-card"
+                :class="{ 'draft-unmatched': item.component_id === null }"
+              >
+                <div class="m-card-head">
+                  <div>
+                    <div class="m-title">{{ index + 1 }}. {{ item.name }}</div>
+                    <div class="m-sub">{{ item.footprint || '封装?' }} · {{ item.designator || '—' }}</div>
+                  </div>
+                  <span v-if="item.component" class="tag green">已匹配</span>
+                  <span v-else class="tag red">未匹配</span>
                 </div>
-                <span v-if="item.component" class="tag green">已匹配</span>
-                <span v-else class="tag red">未匹配</span>
-              </div>
-              <div class="m-row">
-                <span class="m-label">单板量 / 需求量</span>
-                <span class="m-value">
-                  {{ fmtNum(item.qty_per_board) }} / {{ fmtNum(item.needed) }}
-                  <template v-if="isDraft">
+                <div class="m-row">
+                  <span class="m-label">单板量 / 需求量</span>
+                  <span class="m-value">
+                    {{ fmtNum(item.qty_per_board) }} / {{ fmtNum(item.needed) }}
                     ×{{ fmtNum(project.board_count) }}
                     <button
                       type="button"
@@ -839,24 +983,23 @@ onMounted(() => load())
                     >
                       {{ item.no_loss ? '免损耗' : `+${project.loss_ratio_effective}%` }}
                     </button>
-                  </template>
-                  <template v-else>（×{{ fmtNum(project.board_count) }} {{ item.no_loss ? '免损耗' : `+${project.loss_ratio_effective}%` }}）</template>
-                </span>
-              </div>
-              <div class="m-row"><span class="m-label">{{ isDraft ? '预计占用 / 已购买' : '已占用 / 已购买' }}</span><span class="m-value">{{ fmtNum(isDraft ? item.estimated_occupied : item.occupied) }} / {{ fmtNum(item.bought) }}</span></div>
-              <div class="m-row"><span class="m-label">{{ isDraft ? '预计缺件' : '缺件' }}</span><span class="m-value" :class="item.shortage > 0 ? 'warn-text' : ''">{{ fmtNum(item.shortage) }}</span></div>
-              <div class="m-row"><span class="m-label">{{ isDraft ? '预计成本' : '归属成本' }}</span><span class="m-value">{{ fmtMoney(isDraft ? item.estimated_cost : item.allocated_cost) }}</span></div>
-              <div class="m-row">
-                <span class="m-label">库存匹配</span>
-                <span class="m-value">
-                  <template v-if="item.component">
-                    {{ item.component.name }} · {{ item.component.footprint || '无封装' }} · 库存 {{ fmtNum(item.component.qty) }}
-                  </template>
-                  <template v-else>—</template>
-                </span>
-              </div>
-              <div class="m-actions">
-                <template v-if="isDraft">
+                  </span>
+                </div>
+                <div class="m-row"><span class="m-label">预计占用 / 已购买</span><span class="m-value">{{ fmtNum(item.estimated_occupied) }} / {{ fmtNum(item.bought) }}</span></div>
+                <div class="m-row"><span class="m-label">预计缺件</span><span class="m-value" :class="item.shortage > 0 ? 'warn-text' : ''">{{ fmtNum(item.shortage) }}</span></div>
+                <div class="m-row"><span class="m-label">预计成本</span><span class="m-value">{{ fmtMoney(item.estimated_cost) }}</span></div>
+                <div class="m-row">
+                  <span class="m-label">库存匹配</span>
+                  <span class="m-value">
+                    <template v-if="item.component">
+                      {{ item.component.name }}
+                      <span v-if="item.component.location" class="loc-pill">{{ item.component.location }}</span>
+                      · {{ item.component.footprint || '无封装' }} · 库存 {{ fmtNum(item.component.qty) }}
+                    </template>
+                    <template v-else>—</template>
+                  </span>
+                </div>
+                <div class="m-actions">
                   <template v-if="item.component_id === null">
                     <button class="btn sm" type="button" @click="openBind(item)">绑定</button>
                     <button class="btn sm" type="button" @click="openNewComponent(item)">建新元件</button>
@@ -866,27 +1009,274 @@ onMounted(() => load())
                     <button class="btn sm ghost" type="button" @click="unbindItem(item)">解绑</button>
                   </template>
                   <button class="btn sm danger" type="button" @click="deleteItem(item)">删行</button>
-                </template>
-                <template v-else>
-                  <button v-if="item.shortage > 0" class="btn sm" type="button" @click="openPurchase(item)">
-                    采购 {{ fmtNum(item.shortage) }}
-                  </button>
-                  <span v-else class="tag green">已齐</span>
-                  <button
-                    v-if="item.component_id !== null"
-                    class="btn sm ghost"
-                    type="button"
-                    @click="openLossModal(item.component_id)"
-                  >
-                    ＋损耗
-                  </button>
-                </template>
+                </div>
               </div>
             </div>
-          </div>
+          </template>
+
+          <template v-else>
+            <div v-if="!visibleRows.length" class="empty">
+              全部物料已备齐 ✓
+              <div class="mt8">
+                <button class="btn sm" type="button" @click="onlyUnpicked = false">显示全部</button>
+              </div>
+            </div>
+            <template v-else>
+              <div class="desktop-only table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th class="col-check">
+                        <input
+                          type="checkbox"
+                          :checked="allVisiblePicked"
+                          :indeterminate.prop="someVisiblePicked"
+                          aria-label="全选/取消全选"
+                          @change="toggleAllVisible"
+                        />
+                      </th>
+                      <th>#</th>
+                      <th>位置</th>
+                      <th>{{ mergeByComponent ? '库存元件 / 封装' : '元件 / 封装' }}</th>
+                      <th v-if="!mergeByComponent">库存匹配</th>
+                      <th>位号</th>
+                      <th class="num">单板量</th>
+                      <th class="num">需求量</th>
+                      <th v-if="showFinance" class="num">已占用</th>
+                      <th v-if="showFinance" class="num">已购买</th>
+                      <th v-if="showFinance" class="num">缺件</th>
+                      <th v-if="showFinance" class="num">归属成本</th>
+                      <th v-if="!showFinance && detail.shortage_total > 0" class="num">缺件</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr
+                      v-for="(row, index) in visibleRows"
+                      :key="row.key"
+                      :class="{ 'row-picked': isRowPicked(row, prunedPickedIds) }"
+                    >
+                      <td class="col-check">
+                        <input
+                          type="checkbox"
+                          :checked="isRowPicked(row, prunedPickedIds)"
+                          :indeterminate.prop="isRowPartial(row, prunedPickedIds)"
+                          @change="toggleRowPickedState(row)"
+                        />
+                      </td>
+                      <td class="num">{{ index + 1 }}</td>
+                      <td>
+                        <span v-if="row.location" class="loc-pill">{{ row.location }}</span>
+                        <span v-else class="muted">—</span>
+                      </td>
+                      <td>
+                        <template v-if="!mergeByComponent">
+                          <b class="item-title">{{ row.name }}</b>
+                          <span class="sub">{{ row.footprint || '封装?' }}</span>
+                        </template>
+                        <template v-else>
+                          <b class="item-title">{{ row.name }}</b>
+                          <span v-if="row.items.length > 1" class="tag blue merge-badge">合并 {{ row.items.length }} 行</span>
+                          <span class="sub">
+                            {{ row.footprint || '无封装' }}<template v-if="row.component"> · 库存 {{ fmtNum(row.component.qty) }}</template>
+                          </span>
+                          <span v-if="row.bomNames.some((name) => name !== row.name)" class="sub">
+                            BOM: {{ row.bomNames.join(' / ') }}
+                          </span>
+                        </template>
+                      </td>
+                      <td v-if="!mergeByComponent">
+                        <template v-if="row.component">
+                          <b>{{ row.component.name }}</b>
+                          <span class="sub">{{ row.component.footprint || '无封装' }} · 库存 {{ fmtNum(row.component.qty) }}</span>
+                        </template>
+                        <span v-else class="tag red">未匹配</span>
+                      </td>
+                      <td class="small col-desig">{{ row.designator || '—' }}</td>
+                      <td class="num">{{ fmtNum(row.qtyPerBoard) }}</td>
+                      <td class="num">
+                        <b>{{ fmtNum(row.needed) }}</b>
+                        <span v-if="row.merged && row.items.length > 1" class="sub">{{ row.neededParts.join(' + ') }}</span>
+                        <span v-else class="sub">
+                          ×{{ fmtNum(project.board_count) }} ({{ row.noLoss ? '免损耗' : `+${project.loss_ratio_effective}%` }})
+                        </span>
+                      </td>
+                      <td v-if="showFinance" class="num">{{ fmtNum(row.occupied) }}</td>
+                      <td v-if="showFinance" class="num">{{ fmtNum(row.bought) }}</td>
+                      <td v-if="showFinance" class="num">
+                        <b v-if="row.shortage > 0" class="warn-text">{{ fmtNum(row.shortage) }}</b>
+                        <span v-else class="muted">0</span>
+                      </td>
+                      <td v-if="showFinance" class="num">{{ fmtMoney(row.allocatedCost) }}</td>
+                      <td v-if="!showFinance && detail.shortage_total > 0" class="num">
+                        <b v-if="row.shortage > 0" class="warn-text">{{ fmtNum(row.shortage) }}</b>
+                        <span v-else class="muted">0</span>
+                      </td>
+                      <td>
+                        <div class="bar">
+                          <template v-if="row.shortage > 0">
+                            <button
+                              v-if="row.shortageItems.length === 1"
+                              class="btn sm"
+                              type="button"
+                              @click="openPurchase(row.shortageItems[0])"
+                            >
+                              采购 {{ fmtNum(row.shortageItems[0].shortage) }}
+                            </button>
+                            <template v-else>
+                              <button
+                                v-for="sItem in row.shortageItems"
+                                :key="sItem.id"
+                                class="btn sm"
+                                type="button"
+                                @click="openPurchase(sItem)"
+                              >
+                                采购 {{ sItem.name }}({{ fmtNum(sItem.shortage) }})
+                              </button>
+                            </template>
+                          </template>
+                          <span v-else-if="detail.shortage_total > 0" class="tag green">已齐</span>
+                          <button
+                            v-if="row.component"
+                            class="btn sm ghost"
+                            type="button"
+                            @click="openLossModal(row.component.id)"
+                          >
+                            ＋损耗
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="mobile-only m-list">
+                <div
+                  v-for="row in visibleRows"
+                  :key="row.key"
+                  class="m-card"
+                  :class="{ picked: isRowPicked(row, prunedPickedIds) }"
+                >
+                  <div class="m-card-head">
+                    <div class="m-pick-head">
+                      <input
+                        type="checkbox"
+                        :checked="isRowPicked(row, prunedPickedIds)"
+                        :indeterminate.prop="isRowPartial(row, prunedPickedIds)"
+                        @change="toggleRowPickedState(row)"
+                      />
+                      <div class="m-pick-text">
+                        <div class="m-title item-title">
+                          {{ row.name }}
+                          <span v-if="row.merged && row.items.length > 1" class="tag blue merge-badge">
+                            合并 {{ row.items.length }} 行
+                          </span>
+                        </div>
+                        <div class="m-sub">{{ row.footprint || '无封装' }}</div>
+                      </div>
+                    </div>
+                    <span v-if="row.location" class="loc-pill">{{ row.location }}</span>
+                    <span v-else class="tag gray">无位置</span>
+                  </div>
+                  <div class="m-row">
+                    <span class="m-label">位号</span>
+                    <span class="m-value">{{ row.designator || '—' }}</span>
+                  </div>
+                  <div class="m-row">
+                    <span class="m-label">单板 / 需求</span>
+                    <span class="m-value">
+                      {{ fmtNum(row.qtyPerBoard) }} / <b>{{ fmtNum(row.needed) }}</b>
+                      <template v-if="row.merged && row.items.length > 1">
+                        （{{ row.neededParts.join(' + ') }}）
+                      </template>
+                      <template v-else>
+                        （×{{ fmtNum(project.board_count) }} {{ row.noLoss ? '免损耗' : `+${project.loss_ratio_effective}%` }}）
+                      </template>
+                    </span>
+                  </div>
+                  <div v-if="!mergeByComponent" class="m-row">
+                    <span class="m-label">库存匹配</span>
+                    <span class="m-value">
+                      <template v-if="row.component">
+                        {{ row.component.name }} · {{ row.component.footprint || '无封装' }} · 库存
+                        {{ fmtNum(row.component.qty) }}
+                      </template>
+                      <span v-else class="tag red">未匹配</span>
+                    </span>
+                  </div>
+                  <template v-else>
+                    <div v-if="row.bomNames.some((name) => name !== row.name)" class="m-row">
+                      <span class="m-label">BOM 原名</span>
+                      <span class="m-value">{{ row.bomNames.join(' / ') }}</span>
+                    </div>
+                    <div class="m-row">
+                      <span class="m-label">当前库存</span>
+                      <span class="m-value">{{ row.component ? fmtNum(row.component.qty) : '—' }}</span>
+                    </div>
+                  </template>
+                  <div v-if="row.shortage > 0 || showFinance" class="m-row">
+                    <span class="m-label">缺件</span>
+                    <span class="m-value" :class="row.shortage > 0 ? 'warn-text' : ''">{{ fmtNum(row.shortage) }}</span>
+                  </div>
+                  <template v-if="showFinance">
+                    <div class="m-row">
+                      <span class="m-label">已占用 / 已购买</span>
+                      <span class="m-value">{{ fmtNum(row.occupied) }} / {{ fmtNum(row.bought) }}</span>
+                    </div>
+                    <div class="m-row">
+                      <span class="m-label">归属成本</span>
+                      <span class="m-value">{{ fmtMoney(row.allocatedCost) }}</span>
+                    </div>
+                  </template>
+                  <div class="m-actions">
+                    <template v-if="row.shortage > 0">
+                      <button
+                        v-if="row.shortageItems.length === 1"
+                        class="btn sm"
+                        type="button"
+                        @click="openPurchase(row.shortageItems[0])"
+                      >
+                        采购 {{ fmtNum(row.shortageItems[0].shortage) }}
+                      </button>
+                      <template v-else>
+                        <button
+                          v-for="sItem in row.shortageItems"
+                          :key="sItem.id"
+                          class="btn sm"
+                          type="button"
+                          @click="openPurchase(sItem)"
+                        >
+                          采购 {{ sItem.name }}({{ fmtNum(sItem.shortage) }})
+                        </button>
+                      </template>
+                    </template>
+                    <span v-else-if="detail.shortage_total > 0" class="tag green">已齐</span>
+                    <button
+                      v-if="row.component"
+                      class="btn sm ghost"
+                      type="button"
+                      @click="openLossModal(row.component.id)"
+                    >
+                      ＋损耗
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </template>
+
           <div class="bar mt12">
-            <span class="muted small">{{ isDraft ? '预计缺件合计：' : '缺件合计：' }}<b :class="detail.shortage_total > 0 ? 'warn-text' : ''">{{ fmtNum(detail.shortage_total) }}</b> 件</span>
-            <span v-if="isDraft" class="muted small">按当前实时库存试算，确认项目后实际扣减库存</span>
+            <template v-if="isDraft">
+              <span class="muted small">预计缺件合计：<b :class="detail.shortage_total > 0 ? 'warn-text' : ''">{{ fmtNum(detail.shortage_total) }}</b> 件</span>
+              <span class="muted small">按当前实时库存试算，确认项目后实际扣减库存</span>
+            </template>
+            <template v-else>
+              <span v-if="detail.shortage_total > 0 || showFinance" class="muted small">
+                缺件合计：<b :class="detail.shortage_total > 0 ? 'warn-text' : ''">{{ fmtNum(detail.shortage_total) }}</b> 件
+              </span>
+              <span class="muted small">已备 <b>{{ pickedRowCount }}</b> / {{ allDisplayRows.length }}</span>
+            </template>
           </div>
         </template>
       </div>
@@ -1170,6 +1560,7 @@ onMounted(() => load())
         >
           <span class="bind-main">
             <b>{{ entry.component.name }}</b>
+            <span v-if="entry.component.location" class="loc-pill">{{ entry.component.location }}</span>
             <span class="muted small">
               · {{ entry.component.footprint || '无封装' }} · {{ entry.component.category }} · 库存
               {{ fmtNum(entry.component.qty) }}

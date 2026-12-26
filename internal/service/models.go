@@ -165,6 +165,7 @@ type ComponentBrief struct {
 	UnitPrice float64 `json:"unit_price"`
 	NoLoss    bool    `json:"no_loss"`
 	LossMode  string  `json:"loss_mode"`
+	Location  string  `json:"location"`
 }
 
 // ProjectItem is a BOM line with computed requirement/shortage.

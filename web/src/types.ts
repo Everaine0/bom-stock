@@ -100,6 +100,7 @@ export interface ComponentBrief {
   unit_price: number
   no_loss: boolean
   loss_mode: LossMode
+  location: string
 }
 
 export interface ProjectItem {
