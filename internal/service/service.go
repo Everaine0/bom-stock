@@ -1008,7 +1008,7 @@ func (s *Service) GetProjectDetail(ctx context.Context, id int64) (*ProjectDetai
 
 	rows, err := s.sql.QueryContext(ctx, `SELECT it.id, it.component_id, it.name, it.footprint, it.designator,
 		it.qty_per_board, it.total_needed, it.occupied, it.bought, it.bought_cost, it.allocated_cost, it.no_loss,
-		c.id, c.name, c.footprint, c.qty, c.unit_price, c.no_loss, c.category, c.loss_mode
+		c.id, c.name, c.footprint, c.qty, c.unit_price, c.no_loss, c.category, c.loss_mode, c.location
 		FROM project_items it LEFT JOIN components c ON c.id = it.component_id
 		WHERE it.project_id=? ORDER BY it.id`, id)
 	if err != nil {
@@ -1027,10 +1027,10 @@ func (s *Service) GetProjectDetail(ctx context.Context, id int64) (*ProjectDetai
 		var cQty sql.NullInt64
 		var cPrice sql.NullFloat64
 		var itemNoLoss, compNoLoss sql.NullInt64
-		var cCategory, cLossMode sql.NullString
+		var cCategory, cLossMode, cLocation sql.NullString
 		if err := rows.Scan(&it.ID, &componentID, &it.Name, &it.Footprint, &it.Designator,
 			&it.QtyPerBoard, &it.Needed, &it.Occupied, &it.Bought, &it.BoughtCost, &it.AllocatedCost, &itemNoLoss,
-			&cID, &cName, &cFoot, &cQty, &cPrice, &compNoLoss, &cCategory, &cLossMode); err != nil {
+			&cID, &cName, &cFoot, &cQty, &cPrice, &compNoLoss, &cCategory, &cLossMode, &cLocation); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1084,6 +1084,7 @@ func (s *Service) GetProjectDetail(ctx context.Context, id int64) (*ProjectDetai
 				Qty: int(cQty.Int64), UnitPrice: cPrice.Float64,
 				NoLoss:   effectiveComponentNoLoss(compLossMode, cCategory.String, sd.lossCatSet),
 				LossMode: compLossMode,
+				Location: cLocation.String,
 			}
 		}
 		if project.Status == "draft" {

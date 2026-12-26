@@ -1497,3 +1497,48 @@ func TestDraftEstimatedCostAndPerBoardCost(t *testing.T) {
 		t.Fatalf("ListProjects draft = %+v", *listed)
 	}
 }
+
+func TestGetProjectDetailComponentLocation(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	withLoc, err := svc.CreateComponent(ctx, ComponentInput{
+		Name: "10k", Footprint: "R0603", Category: "电阻", Location: "R-01-03",
+	})
+	if err != nil {
+		t.Fatalf("create component with location: %v", err)
+	}
+	noLoc, err := svc.CreateComponent(ctx, ComponentInput{
+		Name: "100n", Footprint: "C0603", Category: "电容", Location: "",
+	})
+	if err != nil {
+		t.Fatalf("create component without location: %v", err)
+	}
+
+	pid := mustCreateProject(t, svc, "loc-check", 1, nil, 0)
+	upload := mustUpload(t, svc, pid, "Name,Designator,Footprint,Quantity\n10k,R1,R0603,1\n100n,C1,C0603,1\n")
+	if upload.Matched != 2 || upload.Total != 2 {
+		t.Fatalf("upload = %+v, want matched 2 total 2", upload)
+	}
+
+	detail := mustDetail(t, svc, pid)
+	for _, tc := range []struct {
+		designator string
+		compID     int64
+		want       string
+	}{
+		{"R1", withLoc, "R-01-03"},
+		{"C1", noLoc, ""},
+	} {
+		item := findItem(t, detail, tc.designator)
+		if item.Component == nil {
+			t.Fatalf("item %s has no bound component", tc.designator)
+		}
+		if item.Component.ID != tc.compID {
+			t.Fatalf("item %s component id = %d, want %d", tc.designator, item.Component.ID, tc.compID)
+		}
+		if item.Component.Location != tc.want {
+			t.Fatalf("item %s component location = %q, want %q", tc.designator, item.Component.Location, tc.want)
+		}
+	}
+}

@@ -2,7 +2,7 @@
 
 ## State
 
-- 已部署 commit `f5c6a93` 至车库 `Debian01`（`bom-stock.service`，含 SQLite schema v3 迁移：按类别默认损耗 `loss_categories`、元件三态 `loss_mode`、项目额外损耗 `project_losses`、草稿预计与单板均摊成本；项目 #4「射频管家」已无损退回 22 项占用共 149 件并重置为草稿，保留全部 24 行绑定）。
+- 生产环境车库 `Debian01`（`bom-stock.service`）当前运行 commit `f5c6a93`（SQLite schema v3）；本地 `main` 已新增项目确认后物料清单「完整配料版」（位置列、按位置自然排序、合并同元件、本地捡料勾选与筛选、默认隐藏已齐项目的已占用/已购买/缺件/归属成本列并支持按需展开），待用户确认后发版。
 - 最新回滚命令（在 `车库Debian01` 执行，退回上一个 Go 二进制并还原 v3 迁移前数据库）：
   ```bash
   sudo systemctl stop bom-stock.service && sudo cp -p /srv/stacks/bomstock/bin/bom-stock.prev /srv/stacks/bomstock/bin/bom-stock && sudo cp -p /srv/stacks/bomstock/data/bom_stock.db.pre-v3-20261221 /srv/stacks/bomstock/data/bom_stock.db && sudo rm -f /srv/stacks/bomstock/data/bom_stock.db-wal /srv/stacks/bomstock/data/bom_stock.db-shm && sudo systemctl start bom-stock.service
